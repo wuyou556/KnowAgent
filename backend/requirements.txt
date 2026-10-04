@@ -10,9 +10,12 @@ alembic==1.13.3
 psycopg[binary]==3.2.3
 pgvector==0.3.4
 
-# DeepSeek / OpenAI SDK
-openai==1.51.2
-
 # 工具库
 python-multipart==0.0.12
 python-dotenv==1.0.1
+
+# LLM / LangChain
+langchain==1.4.3
+langchain-core==1.6.6
+langchain-openai==1.6.7
+langgraph==1.2.12
