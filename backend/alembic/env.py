@@ -14,7 +14,6 @@ from app.models.knowledge import (
     UserKnowledgeState,
     ReviewSession,
     ReviewRecord,
-    KnowledgeChunk,
     KnowledgeSupplement,
 )
 

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Column, String, Text, Integer, SmallInteger, ForeignKey, CheckConstraint, UniqueConstraint, TIMESTAMP
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from pgvector.sqlalchemy import Vector
@@ -14,9 +14,10 @@ class KnowledgeSource(Base):
     name = Column(String(255), nullable=False)
     source_type = Column(String(30), nullable=False)  # markdown, mcp, manual
     content_hash = Column(String(64), unique=True, nullable=False)
-    original_content = Column(Text, nullable=False)
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    object_key = Column(String(500), nullable=False)  # 对象存储路径
+    file_size = Column(Integer, nullable=False)  # 文件大小（字节）
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class KnowledgePoint(Base):
@@ -30,8 +31,9 @@ class KnowledgePoint(Base):
     full_title = Column(String(500), unique=True, nullable=False)
     level = Column(SmallInteger, nullable=False)  # 1=major, 2=sub, 3=content
     content = Column(Text, nullable=True)  # 仅 level=3 有内容
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    embedding = Column(Vector(1024), nullable=True)  # 知识点向量，NULL 表示未向量化
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class KnowledgePointPrerequisite(Base):
@@ -72,8 +74,8 @@ class ReviewSession(Base):
     status = Column(String(20), nullable=False)  # in_progress, completed, abandoned
     started_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
     ended_at = Column(TIMESTAMP(timezone=True), nullable=True)
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class ReviewRecord(Base):
@@ -93,20 +95,6 @@ class ReviewRecord(Base):
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
 
 
-class KnowledgeChunk(Base):
-    """RAG 文档分块表"""
-    __tablename__ = "knowledge_chunks"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    knowledge_point_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=False)
-    content = Column(Text, nullable=False)
-    chunk_index = Column(Integer, nullable=False)
-    token_count = Column(Integer, nullable=True)
-    embedding = Column(Vector(1024), nullable=True)  # DeepSeek embedding 维度 1024
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
-
-
 class KnowledgeSupplement(Base):
     """MCP 外部知识补充表"""
     __tablename__ = "knowledge_supplements"
@@ -118,5 +106,5 @@ class KnowledgeSupplement(Base):
     source_url = Column(Text, nullable=True)
     source_title = Column(String(500), nullable=True)
     status = Column(String(20), nullable=False)  # pending, reviewed, integrated
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
