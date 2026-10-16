@@ -14,8 +14,8 @@ class EmbeddingsService:
     def build_embedding_texts(rows: list) -> list[dict]:
         children_map: dict[str, list[str]] = {}
         for row in rows:
-            if "\\" in row.full_title:
-                parent = row.full_title.rsplit("\\", 1)[0]
+            if "/" in row.full_title:
+                parent = row.full_title.rsplit("/", 1)[0]
                 children_map.setdefault(parent, []).append(row.title)
 
         results = []

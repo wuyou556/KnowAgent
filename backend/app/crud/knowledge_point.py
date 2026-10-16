@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.app.models.knowledge import KnowledgePoint
+from app.models.knowledge import KnowledgePoint
 
 
 def create_knowledge_point(
@@ -32,11 +32,7 @@ def create_knowledge_point(
         updated_at=now
     )
     db.add(kp)
-    try:
-        db.commit()
-    except SQLAlchemyError:
-        db.rollback()
-        raise
+    db.flush()
     return kp
 
 

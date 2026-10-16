@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Text, Integer, SmallInteger, ForeignKey, CheckConstraint, UniqueConstraint, TIMESTAMP
+from sqlalchemy import Column, Index, String, Text, Integer, SmallInteger, ForeignKey, CheckConstraint, UniqueConstraint, TIMESTAMP
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from pgvector.sqlalchemy import Vector
 from app.database import Base
@@ -16,9 +16,18 @@ class KnowledgeSource(Base):
     content_hash = Column(String(64), unique=True, nullable=False)
     object_key = Column(String(500), nullable=False)  # 对象存储路径
     file_size = Column(Integer, nullable=False)  # 文件大小（字节）
+    parse_status = Column(String(20), nullable=False, default="pending") # pending / parsing / awaiting_confirm / confirmed / rejected / failed 
+    retry_count = Column(SmallInteger, nullable=False, default=0)  
+    parse_error = Column(Text, nullable=True)
+    parsed_result = Column(JSONB, nullable=True)  # LLM 拆分结果草稿，确认入库后置空
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    parse_started_at = Column(TIMESTAMP(timezone=True), nullable=True)
 
+    __table_args__ = (
+        Index("idx_source_parse_status", "parse_status", "created_at"),
+    )
+    
 
 class KnowledgePoint(Base):
     """知识点表（三层树形结构）"""
@@ -42,7 +51,7 @@ class KnowledgePointPrerequisite(Base):
 
     knowledge_point_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
     prerequisite_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
         CheckConstraint("knowledge_point_id != prerequisite_id", name="no_self_reference"),
@@ -61,7 +70,7 @@ class UserKnowledgeState(Base):
     correct_count = Column(Integer, nullable=False, default=0)
     wrong_count = Column(Integer, nullable=False, default=0)
     weak_points = Column(JSONB, nullable=True)  # 薄弱点记录
-    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class ReviewSession(Base):
@@ -72,7 +81,7 @@ class ReviewSession(Base):
     knowledge_point_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=False)
     current_knowledge_point_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(20), nullable=False)  # in_progress, completed, abandoned
-    started_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
+    started_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     ended_at = Column(TIMESTAMP(timezone=True), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -92,7 +101,7 @@ class ReviewRecord(Base):
     missing_points = Column(JSONB, nullable=True)  # 遗漏的知识点
     weak_points = Column(JSONB, nullable=True)  # 薄弱的知识点
     evaluation = Column(Text, nullable=True)  # LLM 评估结果
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=datetime.utcnow)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class KnowledgeSupplement(Base):
