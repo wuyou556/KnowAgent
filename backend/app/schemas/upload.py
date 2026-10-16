@@ -12,6 +12,7 @@ class MarkdownUploadResponse(BaseModel):
     filename: str
     size: int  # 文件大小（字节）
     content_hash: str
+    parse_status: str
     created_at: datetime
 
 class ErrorResponse(BaseModel):

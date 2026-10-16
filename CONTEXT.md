@@ -77,6 +77,24 @@ Agent 根据复习上下文决定考察哪个子知识点，然后按标题查�
 
 MCP 搜索的内容默认不写入知识库。复习结束后询问用户是否将补充内容整理后写入对应子知识点。
 
+### 处理流水线
+
+**知识来源 (Source)**
+上传的 Markdown 文件。落本地磁盘，DB 只存 `object_key` 指针与 SHA-256 去重哈希，不存原文。
+
+**解析草稿 (Parsed Result)**
+LLM 拆分出的三层结构 JSON，暂存在 `knowledge_sources.parsed_result`。用户确认后才写入 `knowledge_points`，确认完成即置空。LLM 切分粒度常不合预期，人工确认环节是刻意保留的。
+
+**Worker**
+两个独立进程，不挂载在 FastAPI 应用上，仅通过数据库与 API 通信：
+
+- `python -m app.worker.parse` —— 文件级，轮询 `knowledge_sources.parse_status`
+- `python -m app.worker.embed` —— 知识点级，轮询 `knowledge_embedding_tasks`
+
+拆成两个进程的原因：LLM 解析耗时几十秒，embedding 几百毫秒，混在一个轮询循环里会把向量化饿死。
+
+队列用 PostgreSQL 轮询 + `FOR UPDATE SKIP LOCKED` 实现，不引入 Redis / Celery。任务状态持久化，worker 重启不丢；多 worker 并发安全。
+
 ## Anti-patterns
 
 避免使用的术语：

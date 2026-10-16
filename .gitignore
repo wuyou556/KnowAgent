@@ -33,3 +33,9 @@ Thumbs.db
 
 # Docker
 postgres_data/
+
+# 用户上传的文件（内容在 object_key 指向的本地目录，不入仓库）
+backend/app/uploads/
+
+# pytest
+.pytest_cache/

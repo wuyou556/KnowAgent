@@ -12,30 +12,25 @@
 
 ### 功能范围
 
+> 细粒度 ticket 拆分与实时状态见根目录 `阶段一.md`，字段定义见 `docs/design/data-model.md`。
+
 #### 后端
-- [ ] FastAPI 项目搭建
-- [ ] PostgreSQL + pgvector 环境配置
-- [ ] 数据库表设计：
-  - `knowledge_points` (单表，使用 `parent_id` 表示层级关系)
-    - `id` (主键)
-    - `parent_id` (父知识点 ID，NULL 表示大知识点)
-    - `title` (知识点标题)
-    - `full_title` (完整路径，如 "RAG.Embedding"，用于区分同名知识点)
-    - `content` (讲解内容，仅子知识点有)
-    - `level` (层级：1=大知识点，2=子知识点)
-    - `embedding` (向量，用于知识库问答 RAG 检索)
-    - `created_at`, `updated_at`
-  - `knowledge_prerequisites` (前置依赖关系)
-    - `knowledge_point_id` (子知识点 ID)
-    - `prerequisite_id` (前置知识点 ID)
-- [ ] Markdown 上传接口
-- [ ] LLM 知识点拆分服务 (DeepSeek API)
+- [x] FastAPI 项目搭建
+- [x] PostgreSQL + pgvector 环境配置
+- [x] 数据库表设计（8 张表，基线迁移 `8bb9fe69bac8`）：
+  - `knowledge_sources` 知识来源 + 解析状态机（文件级队列）
+  - `knowledge_points` 单表自引用三层树，`full_title` 用 `/` 分隔，`embedding VECTOR(1024)` 直接存本表
+  - `knowledge_embedding_tasks` 向量化任务（知识点级队列）
+  - `knowledge_point_prerequisites` 前置依赖
+  - `user_knowledge_states` / `review_sessions` / `review_records` / `knowledge_supplements`
+- [x] Markdown 上传接口（SHA-256 去重，文件落盘，DB 只存 `object_key`）
+- [x] LLM 知识点拆分服务 (DeepSeek API)
   - 输入：Markdown 文本
   - 输出：三层结构 JSON
   - 同名知识点处理：使用 `parent_id + full_title` 区分
-- [ ] 知识点入库逻辑
-  - 写入知识点表（包含层级关系）
-  - 生成 Embedding 并存储（用于后续 RAG）
+- [ ] 解析 worker（独立进程，轮询 `parse_status`，结果存 `parsed_result` 草稿）
+- [ ] 解析结果人工确认后入库 `knowledge_points`
+- [ ] 向量化 worker（独立进程，批量领 10 条喂 `embeddings_batch`，回填 `embedding`）
 - [ ] 知识库查询接口
   - 获取所有大知识点（`parent_id IS NULL`）
   - 获取某个大知识点下的所有子知识点（按 `parent_id` 查询）
@@ -58,7 +53,7 @@
 
 - [ ] 用户上传一个 Markdown 文件
 - [ ] 系统成功拆分为三层结构
-- [ ] 数据正确写入数据库
+- [ ] 用户确认拆分结果后数据正确写入数据库
 - [ ] 前端能展示知识点树形结构
 - [ ] 点击子知识点能查看详细内容
 
