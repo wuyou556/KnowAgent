@@ -16,6 +16,9 @@ from app.models.knowledge import (
     ReviewRecord,
     KnowledgeSupplement,
 )
+from app.models.task import (
+    KnowledgeEmbeddingTask,
+)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
