@@ -15,14 +15,19 @@ async def run_worker(*, process_once, reset_stale=None, session_factory=SessionL
 
     # 2. 进入循环(max_iterations=None 时永久运行)
     i = 0
+    consecutive_errors = 0
     while max_iterations is None or i < max_iterations:
-        i += 1
+        i += 1    
         try:
             with session_factory() as db:
                 process = await process_once(db)
+            consecutive_errors = 0
         except Exception:
             logger.exception("process_once 执行异常")
-            process = False
+            consecutive_errors = min(consecutive_errors + 1, 8) 
+            backoff = min(idle_seconds * (2 ** (consecutive_errors - 1)), 60.0)
+            await sleep(backoff)
+            continue
         if not process:
             await sleep(idle_seconds)
 
