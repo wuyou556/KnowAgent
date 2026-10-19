@@ -10,35 +10,12 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.knowledge import KnowledgeSource
 from app.config import get_settings
-
-
-# ============ 自定义异常 ============
-
-class KnowledgeServiceError(Exception):
-    """业务异常基类"""
-    def __init__(self, message: str, status_code: int = 400):
-        self.message = message
-        self.status_code = status_code
-        super().__init__(message)
-
-
-class FileValidationError(KnowledgeServiceError):
-    """文件校验错误"""
-    pass
-
-
-class FileDuplicateError(KnowledgeServiceError):
-    """文件重复"""
-    def __init__(self, message: str, existing_filename: str):
-        super().__init__(message, status_code=409)
-        self.existing_filename = existing_filename
-
-
-class FileStorageError(KnowledgeServiceError):
-    """存储错误"""
-    def __init__(self, message: str):
-        super().__init__(message, status_code=500)
-
+from app.exceptions import (
+    DuplicateError,
+    NotFoundError,
+    StorageError,
+    ValidationError,
+)
 
 # ============ 本地存储工具 ============
 
@@ -69,7 +46,9 @@ class LocalFileStorage:
     async def read(self, object_key: str) -> bytes:
         full_path = self.base_dir / object_key
         if not full_path.exists():
-            raise FileNotFoundError(f"文件不存在: {object_key}")
+            # NotFoundError 而非 FileNotFoundError：文件丢了重试一万次也还是没有，
+            # retryable=False 让 worker 直接判终态，不白烧三次重试。
+            raise NotFoundError(f"文件不存在: {object_key}")
         return await asyncio.to_thread(full_path.read_bytes)
 
     async def delete(self, object_key: str) -> None:
@@ -105,7 +84,7 @@ class KnowledgeService:
         2. 计算哈希
         3. 上传到存储
         4. 写数据库（靠 content_hash 唯一约束兜底并发）
-        5. 插入冲突时删除已上传文件，抛出 FileDuplicateError
+        5. 插入冲突时删除已上传文件，抛出 DuplicateError
         """
         # 1. 校验
         self._validate_filename(filename)
@@ -120,7 +99,9 @@ class KnowledgeService:
         try:
             await self.storage.save(object_key, file_content)
         except Exception as e:
-            raise FileStorageError(f"文件存储失败: {str(e)}")
+            # 不把 str(e) 放进 message —— 它会进 HTTP 响应，可能带磁盘路径。
+            # 原始异常靠 from e 挂在 __cause__ 上，logger.exception 能打出全栈。
+            raise StorageError("文件存储失败") from e
 
         # 4. 写数据库（所有 DB 操作串在一次 to_thread 里）
         now = datetime.now(timezone.utc)
@@ -143,11 +124,13 @@ class KnowledgeService:
             await self.storage.delete(object_key)
             existing = await asyncio.to_thread(self._find_by_hash, content_hash)
             if existing:
-                raise FileDuplicateError(
+                raise DuplicateError(
                     f"文件内容已存在（已有文件: {existing.name}）",
                     existing_filename=existing.name,
                 )
-            raise FileStorageError("数据库写入冲突，请重试")
+            # 罕见竞态：唯一约束报冲突，但按 hash 又查不到记录。
+            # retryable=True，语义上"请重试"是对的。
+            raise StorageError("数据库写入冲突，请重试")
 
         return source
 
@@ -175,19 +158,19 @@ class KnowledgeService:
 
     def _validate_filename(self, filename: str) -> None:
         if not filename:
-            raise FileValidationError("文件名为空")
+            raise ValidationError("文件名为空")
         file_ext = Path(filename).suffix.lower()
         if not file_ext or file_ext not in self.ALLOWED_EXTENSIONS:
-            raise FileValidationError(
+            raise ValidationError(
                 f"不支持的文件类型。仅支持 {', '.join(self.ALLOWED_EXTENSIONS)}"
             )
 
     def _validate_size(self, content: bytes) -> None:
         size = len(content)
         if size == 0:
-            raise FileValidationError("文件为空")
+            raise ValidationError("文件为空")
         if size > self.MAX_FILE_SIZE:
-            raise FileValidationError(
+            raise ValidationError(
                 f"文件过大，最大支持 {self.MAX_FILE_SIZE // 1024 // 1024}MB"
             )
 
@@ -195,7 +178,7 @@ class KnowledgeService:
         try:
             return content.decode("utf-8")
         except UnicodeDecodeError:
-            raise FileValidationError("文件编码错误，请使用 UTF-8 编码")
+            raise ValidationError("文件编码错误，请使用 UTF-8 编码")
 
     def _calculate_hash(self, content: bytes) -> str:
         return hashlib.sha256(content).hexdigest()

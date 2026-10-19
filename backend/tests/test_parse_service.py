@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 
 from app.database import SessionLocal
+from app.exceptions import LLMError, LLMOutputError, NotFoundError
 from app.models.knowledge import KnowledgeSource
 from app.schemas.knowledge_parse import (
     ContentKnowledgePoint,
@@ -160,16 +161,20 @@ def test_parse_reads_the_sources_object_key(db, source):
     assert storage.requested_key == source.object_key
 
 
-def test_parse_propagates_llm_error_and_leaves_status_untouched(db, source):
-    """LLM 出错：异常抛给 worker，状态不动，不留半份草稿。"""
+def test_parse_wraps_llm_failure_as_retryable(db, source):
+    """LLM 出错：包成 LLMError（retryable=True）抛给 worker，状态不动，不留半份草稿。"""
     service = ParseService(
         db,
         parser=FakeParser(error=RuntimeError("LLM 超时")),
         storage=FakeStorage(content=b"# x"),
     )
 
-    with pytest.raises(RuntimeError, match="LLM 超时"):
+    with pytest.raises(LLMError) as exc_info:
         asyncio.run(service.parse(source))
+
+    # worker 靠这个标志决定退回 pending 还是直接终态
+    assert exc_info.value.retryable is True
+    assert isinstance(exc_info.value.__cause__, RuntimeError)  # 原始异常没丢
 
     db.expire_all()
     saved = db.get(KnowledgeSource, source.id)
@@ -178,32 +183,54 @@ def test_parse_propagates_llm_error_and_leaves_status_untouched(db, source):
 
 
 def test_parse_propagates_missing_file_error(db, source):
-    """文件丢了：FileNotFoundError 不能被吞掉。"""
+    """文件丢了：NotFoundError（retryable=False）不能被吞掉，也不该重试。"""
     service = ParseService(
         db,
         parser=FakeParser(result=make_parsed()),
-        storage=FakeStorage(error=FileNotFoundError("文件不存在")),
+        storage=FakeStorage(error=NotFoundError("文件不存在")),
     )
 
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(NotFoundError) as exc_info:
         asyncio.run(service.parse(source))
+
+    assert exc_info.value.retryable is False
 
     db.expire_all()
     assert db.get(KnowledgeSource, source.id).parse_status == "parsing"
 
 
 def test_parse_rejects_empty_result(db, source):
-    """LLM 返回空树：算失败走重试，不能存一份空草稿让用户确认。"""
+    """LLM 返回空树：LLMOutputError（retryable=False），不能存一份空草稿让用户确认。"""
     service = ParseService(
         db,
         parser=FakeParser(result=ParsedKnowledge(major_points=[])),
         storage=FakeStorage(content=b"# x"),
     )
 
-    with pytest.raises(ValueError):
+    with pytest.raises(LLMOutputError) as exc_info:
         asyncio.run(service.parse(source))
+
+    assert exc_info.value.retryable is False
 
     db.expire_all()
     saved = db.get(KnowledgeSource, source.id)
     assert saved.parse_status == "parsing"
     assert saved.parsed_result is None
+
+
+def test_parse_wraps_schema_mismatch_as_non_retryable(db, source):
+    """LLM 调通了但结构不对：重试会拿到同样垃圾输出，不该重试。"""
+    from pydantic import ValidationError as PydanticValidationError
+
+    service = ParseService(
+        db,
+        parser=FakeParser(error=PydanticValidationError.from_exception_data(
+            "LLM_ParsedKnowledge", []
+        )),
+        storage=FakeStorage(content=b"# x"),
+    )
+
+    with pytest.raises(LLMOutputError) as exc_info:
+        asyncio.run(service.parse(source))
+
+    assert exc_info.value.retryable is False

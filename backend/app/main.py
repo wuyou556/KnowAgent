@@ -1,9 +1,16 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.api.v1 import api_router
+from app.exceptions import (KnowAgentError, DuplicateError, LLMError, LLMOutputError,
+                             NotFoundError, StorageError, ValidationError)
 
 settings = get_settings()
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -34,6 +41,67 @@ async def health_check():
     """健康检查端点"""
     return {"status": "ok"}
 
+# 异常处理
+_STATUS_MAP = {
+    ValidationError: 400,
+    DuplicateError: 409,
+    NotFoundError: 404,
+    StorageError: 500,
+    LLMError: 502,
+    LLMOutputError: 422,
+}
+
+def _resolve_status(exc: KnowAgentError) -> int:
+    for exc_type, status in _STATUS_MAP.items():
+        if isinstance(exc, exc_type):
+            return status
+    return 500
+
+# 业务异常handler
+@app.exception_handler(KnowAgentError)
+async def knowagent_error_handler(request: Request, exc: KnowAgentError):
+    status = _resolve_status(exc)
+    # 可重试 = 临时故障（磁盘、上游 LLM），值得 warning；
+    # 不可重试基本是客户端输入问题，info 即可，别淹没真正的问题。
+    if exc.retryable:
+        logger.warning(
+            "业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message
+        )
+    else:
+        logger.info(
+            "业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message
+        )
+    body = {
+        "success": False,
+        "error_code": exc.code,
+        "message": exc.message
+    }
+    if isinstance(exc, DuplicateError):
+        body["existing_filename"] = exc.existing_filename
+
+    if exc.retryable:
+        logger.warning("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
+    else:
+        logger.info("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
+
+    return JSONResponse(status_code=status, content=body)
+
+# 兜底handler
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    logger.exception(
+        "unhandled_error method=%s path=%s",
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "success": False,
+            "error_code": "INTERNAL_ERROR",
+            "message": "服务器内部错误",
+        },
+    )
 
 if __name__ == "__main__":
     import uvicorn

@@ -2,11 +2,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.schemas.upload import MarkdownUploadResponse
-from app.services.knowledge_service import (
-    KnowledgeService,
-    KnowledgeServiceError,
-)
+from app.schemas.upload import ErrorResponse, MarkdownUploadResponse
+from app.services.knowledge_service import KnowledgeService
 
 router = APIRouter(prefix="/upload", tags=["upload"])
 
@@ -16,9 +13,10 @@ router = APIRouter(prefix="/upload", tags=["upload"])
     response_model=MarkdownUploadResponse,
     summary="上传 Markdown 文件",
     responses={
-        400: {"model": dict, "description": "请求错误"},
-        409: {"model": dict, "description": "文件已存在"},
-        413: {"model": dict, "description": "文件过大"},
+        400: {"model": ErrorResponse, "description": "文件名 / 类型 / 编码不合法"},
+        409: {"model": ErrorResponse, "description": "文件内容已存在"},
+        413: {"model": ErrorResponse, "description": "文件过大"},
+        500: {"model": ErrorResponse, "description": "存储失败"},
     }
 )
 async def upload_markdown(
@@ -56,13 +54,10 @@ async def upload_markdown(
 
     # 5. 调用 Service
     service = KnowledgeService(db)
-    try:
-        source = await service.upload_markdown(
-            filename=file.filename,
-            file_content=content,
-        )
-    except KnowledgeServiceError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.message)
+    source = await service.upload_markdown(
+        filename=file.filename,
+        file_content=content,
+    )
 
     # 6. 返回响应
     return MarkdownUploadResponse(
@@ -73,5 +68,5 @@ async def upload_markdown(
         size=source.file_size,
         content_hash=source.content_hash,
         created_at=source.created_at,
-        parse_status="pending"
+        parse_status=source.parse_status,
     )

@@ -57,21 +57,21 @@ def save_parsed_result(db: Session, source_id, parsed_result: dict) -> None:
     db.commit()
 
 
-def mark_source_failed(db: Session, source_id, error: str) -> None:
+def mark_source_failed(db: Session, source_id, error: str, retryable: bool = True) -> None:
     """解析失败：未超重试上限则退回 pending，否则终态 failed。"""
     now = datetime.now(timezone.utc)
     source = db.get(KnowledgeSource, source_id)
     if source is None:
         return
-    if source.retry_count < MAX_RETRY:
+    if retryable and source.retry_count < MAX_RETRY:
         source.parse_status="pending"
         source.parse_started_at=None
         source.retry_count=source.retry_count + 1
-        source.updated_at = now
+        source.parse_error = error[:2000]
     else:
         source.parse_status="failed"
-        source.updated_at = now
         source.parse_error = error[:2000]
+    source.updated_at = now
     db.commit()
 
 

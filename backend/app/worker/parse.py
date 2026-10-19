@@ -6,6 +6,7 @@ from app.worker.base import run_worker
 from app.utils.llm_parser import KnowledgeParser
 from app.services.knowledge_service import LocalFileStorage
 from app.config import get_settings
+from app.exceptions import KnowAgentError
 
 
 logger = logging.getLogger(__name__)
@@ -20,9 +21,17 @@ async def process_once(db) -> bool:
     logger.info("准备解析 %s", source.name)
     try:
         await ParseService(db, parser=_parser, storage=_storage).parse(source)
+    except KnowAgentError as e:
+        if e.retryable:
+            logger.warning("解析失败，即将重试: %s (%s)", source.name, e)
+        else:
+            # 预期内的业务失败（文件丢了、编码错），不是 bug，不打全栈
+            logger.error("解析失败，不再重试: %s (%s)", source.name, e)
+        mark_source_failed(db, source.id, str(e), retryable=e.retryable)
     except Exception as e:
-        logger.exception("解析失败: %s", source.name)
-        mark_source_failed(db, source.id, str(e))
+        # 未知异常 = 不知道发生了什么，保守重试；全栈留给这里
+        logger.exception("解析出现未预期异常，将重试: %s", source.name)
+        mark_source_failed(db, source.id, str(e), retryable=True)
     return True
 
 def main():
