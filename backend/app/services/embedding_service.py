@@ -12,25 +12,16 @@ class EmbeddingsService:
 
     @staticmethod
     def build_embedding_texts(rows: list) -> list[dict]:
-        children_map: dict[str, list[str]] = {}
-        for row in rows:
-            if "/" in row.full_title:
-                parent = row.full_title.rsplit("/", 1)[0]
-                children_map.setdefault(parent, []).append(row.title)
+        """组装向量化文本。
 
+        只向量化最小知识点（level=3）：文本 = 完整路径 + 内容。
+        full_title 本身已含「L1/L2/L3 标题」全路径，层级上下文完整，
+        不再依赖同批任务里恰好有父级节点——分批领取时父级缺漏的问题就此消除。
+        """
         results = []
         for row in rows:
-            if row.level == 3:
-                content = (row.content or "内容为空或缺失").strip()
-                text = f"{row.title}：{content}"
-            else:
-                child_titles = children_map.get(row.full_title, [])
-                if child_titles:
-                    text = f"{row.full_title}包含知识点有：{', '.join(child_titles)}"
-                else:
-                    content = (row.content or "内容为空或缺失").strip()
-                    text = f"{row.title}：{content}"
-
+            content = (row.content or "内容为空或缺失").strip()
+            text = f"{row.full_title}：{content}"
             if not text.strip():
                 text = (row.title or "").strip() or "空知识点"
 

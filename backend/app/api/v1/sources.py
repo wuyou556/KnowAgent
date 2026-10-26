@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.schemas.source import SourceDetailResponse, SourceStatusResponse
+from app.schemas.knowledge_parse import LLM_ParsedKnowledge
 from app.schemas.upload import ErrorResponse
+from app.services.knowledge_service import KnowledgeService
 from app.database import get_db
 from app.exceptions import NotFoundError
 from app.models.knowledge import KnowledgeSource
@@ -48,4 +50,26 @@ def get_sources_result(source_id: UUID, db: Session = Depends(get_db)):
         retry_count=source.retry_count,
         parse_error=source.parse_error,
         parsed_result=source.parsed_result
+    )
+
+@router.post("/{source_id}/confirm", response_model=SourceStatusResponse)
+def confirm_source(source_id: UUID, payload: LLM_ParsedKnowledge, db: Session = Depends(get_db)):
+    service = KnowledgeService(db)
+    source = service.confirm_source(source_id, payload)
+    return SourceStatusResponse(
+        source_id=source.id,
+        parse_status=source.parse_status,
+        retry_count=source.retry_count,
+        parse_error=source.parse_error
+    )
+
+@router.post("/{source_id}/reject", response_model=SourceStatusResponse)
+def reject_source(source_id: UUID, db: Session = Depends(get_db)):
+    service = KnowledgeService(db)
+    source = service.reject_source(source_id)
+    return SourceStatusResponse(
+        source_id=source.id,
+        parse_status=source.parse_status,
+        retry_count=source.retry_count,
+        parse_error=source.parse_error
     )

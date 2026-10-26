@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.knowledge import KnowledgePoint
 
@@ -43,3 +42,8 @@ def get_knowledge_point_by_id(
     """根据 ID 查询知识点"""
     stmt = select(KnowledgePoint).where(KnowledgePoint.id == kp_id)
     return db.execute(stmt).scalar_one_or_none()
+
+def get_knowledge_point_list(db: Session) -> list[KnowledgePoint]:
+    stmt = select(KnowledgePoint).order_by(KnowledgePoint.created_at)
+    points = db.execute(stmt).scalars().all()
+    return points

@@ -9,13 +9,18 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.knowledge import KnowledgeSource
+from app.crud.knowledge_point import create_knowledge_point, get_knowledge_point_list
+from app.crud.source import get_source_list
+from app.crud.task import create_embed_task
 from app.config import get_settings
+from app.schemas.knowledge_parse import ParsedKnowledge, build_full_titles
 from app.exceptions import (
     DuplicateError,
     NotFoundError,
     StorageError,
     ValidationError,
 )
+from app.schemas.knowledge_point import SourceTreeResponse, KnowledgePointNode, SourceTree
 
 # ============ 本地存储工具 ============
 
@@ -73,6 +78,28 @@ class KnowledgeService:
         settings = get_settings()
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
+    # ---------- 内部工具 ----------
+    def _save_tree(self, source_id, parsed: ParsedKnowledge) -> None:
+        """入口:遍历顶层大知识点,逐棵调用 _save_node。"""
+        for major in parsed.major_points:
+            self._save_node(source_id, major, parent_id=None)
+
+    def _save_node(self, source_id, node, parent_id) -> None:
+        """知识点入库，DFS 递归写三层树。仅最小知识点（level=3）建向量化 task。"""
+        kp = create_knowledge_point(
+            db=self.db,
+            source_id=source_id,
+            title=node.title,
+            full_title=node.full_title,
+            level=node.level,
+            parent_id=parent_id,
+            content=getattr(node, "content", None),
+        )
+        if node.level == 3:
+            create_embed_task(db=self.db, knowledge_point_id=kp.id)
+        for child in getattr(node, "children", []):
+            self._save_node(source_id, child, kp.id)
+        
     # ---------- 对外接口 ----------
 
     async def upload_markdown(self, filename: str, file_content: bytes) -> KnowledgeSource:
@@ -133,6 +160,69 @@ class KnowledgeService:
             raise StorageError("数据库写入冲突，请重试")
 
         return source
+
+    def confirm_source(self, source_id, parsed_input) -> KnowledgeSource:
+        source = self.db.get(KnowledgeSource, source_id)
+        if not source:
+            raise NotFoundError(f"source 不存在：{source_id}")
+        if source.parse_status != "awaiting_confirm":
+            raise ValidationError(f"当前状态 {source.parse_status}，无法确认")
+        parsed = build_full_titles(parsed_input)
+        self._save_tree(source_id, parsed)
+        source.parse_status = "confirmed"
+        source.parsed_result = None
+        self.db.commit()
+        return source
+
+    def reject_source(self, source_id) -> KnowledgeSource:
+        source = self.db.get(KnowledgeSource, source_id)
+        if not source:
+            raise NotFoundError(f"source 不存在：{source_id}")
+        if source.parse_status != "awaiting_confirm":
+            raise ValidationError(f"当前状态 {source.parse_status}，无法拒绝")
+        source.parse_status = "rejected"
+        source.parsed_result = None
+        self.db.commit()
+        return source
+
+
+    def get_source_tree(self) -> SourceTreeResponse:
+        points = get_knowledge_point_list(self.db)
+        sources = {source.id: source.name for source in get_source_list(self.db)}
+
+        by_parent = {}
+        roots = []
+        for point in points:
+            if point.parent_id is None:
+                roots.append(point)
+            else:
+                by_parent.setdefault(point.parent_id, []).append(point)
+
+        def build(parent_id):
+            return [
+                KnowledgePointNode(
+                    id=point.id,
+                    title=point.title,
+                    full_title=point.full_title,
+                    level=point.level,
+                    children=build(point.id),
+                )
+                for point in by_parent.get(parent_id, [])
+            ]
+
+        trees = {}
+        for root in roots:
+            node = KnowledgePointNode(
+                id=root.id, title=root.title, full_title=root.full_title,
+                level=root.level, children=build(root.id)
+            )
+            trees.setdefault(root.source_id, []).append(node)
+
+        return SourceTreeResponse(sources=[
+            SourceTree(source_id=sid, source_name=sources.get(sid, ""), points=nodes)
+            for sid, nodes in trees.items()
+        ])
+
 
     # ---------- 同步 DB 操作（在线程池里执行） ----------
 

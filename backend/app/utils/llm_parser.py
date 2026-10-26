@@ -2,7 +2,7 @@ from typing import Dict
 from langchain_openai import ChatOpenAI
 from langchain.messages import SystemMessage, HumanMessage
 from app.config import get_settings
-from app.schemas.knowledge_parse import LLM_ParsedKnowledge, ParsedKnowledge
+from app.schemas.knowledge_parse import LLM_ParsedKnowledge, ParsedKnowledge, build_full_titles
 
 SYSTEM_PROMPT = """
 你是一个知识点拆分专家。请将下面的 Markdown 文档拆分为三层结构的知识点：
@@ -61,46 +61,6 @@ class KnowledgeParser:
         ]
         return await self.structured_llm.ainvoke(messages)
 
-    def _generate_full_titles(self, raw_data: LLM_ParsedKnowledge) -> Dict:
-        """为所有知识点生成 full_title，返回完整的树形结构"""
-        major_points = []
-
-        for major in raw_data.major_points:
-            major_title = major.title
-            major_full = major_title
-
-            sub_points = []
-            for sub in major.children:
-                sub_title = sub.title
-                sub_full = f"{major_full}/{sub_title}"
-
-                content_points = []
-                for content in sub.children:
-                    content_title = content.title
-                    content_full = f"{sub_full}/{content_title}"
-                    content_points.append({
-                        "title": content_title,
-                        "full_title": content_full,
-                        "level": 3,
-                        "content": content.content
-                    })
-
-                sub_points.append({
-                    "title": sub_title,
-                    "full_title": sub_full,
-                    "level": 2,
-                    "children": content_points
-                })
-
-            major_points.append({
-                "title": major_title,
-                "full_title": major_full,
-                "level": 1,
-                "children": sub_points
-            })
-
-        return {"major_points": major_points}
-
     async def parse_markdown(self, markdown_content: str) -> ParsedKnowledge:
         """
         将 Markdown 文本拆分为三层知识点结构
@@ -114,10 +74,8 @@ class KnowledgeParser:
         # 1. 调用 LLM 拆分
         result = await self._call_llm(markdown_content)
 
-        # 2. 生成 full_title
-        structured_result = self._generate_full_titles(result)
+        # 2. 生成 full_title 并返回
+        return build_full_titles(result)
 
-        # 3. 验证并返回
-        return ParsedKnowledge(**structured_result)
 
         
