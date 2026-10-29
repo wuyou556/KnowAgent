@@ -1,0 +1,8 @@
+export const apiPaths = {
+  uploadMarkdown: '/upload/markdown',
+  sourceStatus: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}`,
+  sourceResult: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}/result`,
+  sourceConfirm: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}/confirm`,
+  sourceReject: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}/reject`,
+  knowledgePoints: '/knowledge-points',
+} as const

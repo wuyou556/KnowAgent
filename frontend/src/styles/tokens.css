@@ -1,0 +1,21 @@
+:root {
+  --color-brand: #0F8F83;
+  --color-brand-dark: #0A756C;
+  --color-brand-soft: #E5F5F1;
+  --color-brand-pale: #F1FBF8;
+  --color-page: #F6F8F7;
+  --color-surface: #FFFFFF;
+  --color-ink: #243631;
+  --color-muted: #64756E;
+  --color-subtle: #8B9A94;
+  --color-border: #E0E8E4;
+  --color-success: #16845B;
+  --color-progress: #3478C7;
+  --color-warning: #B7791F;
+  --color-danger: #C44545;
+  --shadow-card: 0 8px 28px rgba(36, 54, 49, 0.055);
+  --shadow-float: 0 16px 36px rgba(31, 72, 64, 0.12);
+  --radius-card: 12px;
+  --radius-button: 8px;
+  --content-max-width: 1120px;
+}
