@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.schemas.source import SourceDetailResponse, SourceStatusResponse
+from app.schemas.source import SourceDetailResponse, SourceListResponse, SourceStatusResponse
 from app.schemas.knowledge_parse import LLM_ParsedKnowledge
 from app.schemas.upload import ErrorResponse
 from app.services.knowledge_service import KnowledgeService
@@ -20,6 +20,16 @@ def _get_source_or_404(db: Session, source_id: UUID) -> KnowledgeSource:
     if source is None:
         raise NotFoundError(f"source 不存在: {source_id}")
     return source
+
+MAX_PAGE_SIZE = 100
+
+@router.get("", response_model=SourceListResponse, summary="上传记录分页（全部状态，最新在前）")
+def list_sources(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
+    db: Session = Depends(get_db),
+):
+    return KnowledgeService(db).list_sources(page, page_size)
 
 @router.get(
     "/{source_id}",

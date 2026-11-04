@@ -13,6 +13,7 @@ Using default five-label vocabulary for issue workflow management. See [docs/age
 Single-context repo: one `CONTEXT.md` at root + `docs/adr/` for architectural decisions. See [docs/agents/domain.md](docs/agents/domain.md).
 
 ### 关键约定：
+- 你负责后端部分的实现，不可操作和修改frontend文件夹，非必要无需读取前端文件夹中内容
 - `knowledge_points` 单表自引用，`parent_id` 表示层级，`full_title` 用 **`/`** 分隔完整路径并保证同名区分
 - 向量直接存 `knowledge_points.embedding VECTOR(1024)`，NULL 即未向量化，无独立状态字段（`knowledge_chunks` 已废弃）
 - 掌握度记在子 KP，大 KP 由子 KP 聚合

@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.knowledge import KnowledgeSource
 from app.crud.knowledge_point import create_knowledge_point, get_knowledge_point_list
-from app.crud.source import get_source_list
+from app.crud.source import get_source_list, get_source_page
 from app.crud.task import create_embed_task
 from app.config import get_settings
 from app.schemas.knowledge_parse import ParsedKnowledge, build_full_titles
@@ -21,6 +21,7 @@ from app.exceptions import (
     ValidationError,
 )
 from app.schemas.knowledge_point import SourceTreeResponse, KnowledgePointNode, SourceTree
+from app.schemas.source import SourceListItem, SourceListResponse
 
 # ============ 本地存储工具 ============
 
@@ -222,6 +223,24 @@ class KnowledgeService:
             SourceTree(source_id=sid, source_name=sources.get(sid, ""), points=nodes)
             for sid, nodes in trees.items()
         ])
+
+    def list_sources(self, page: int, page_size: int) -> SourceListResponse:
+        """上传记录分页，覆盖全部 parse_status。"""
+        rows, total = get_source_page(self.db, page, page_size)
+        return SourceListResponse(
+            items=[
+                SourceListItem(
+                    source_id=row.id,
+                    filename=row.name,
+                    status=row.parse_status,
+                    created_at=row.created_at,
+                )
+                for row in rows
+            ],
+            total=total,
+            page=page,
+            page_size=page_size,
+        )
 
 
     # ---------- 同步 DB 操作（在线程池里执行） ----------
