@@ -1,7 +1,7 @@
 <template>
   <aside id="main-navigation" class="sidebar" :class="{ 'sidebar--open': open }" aria-label="工作台导航">
     <div class="sidebar__top">
-      <RouterLink to="/knowledge" @click="$emit('navigate')"><BrandLockup /></RouterLink>
+      <RouterLink to="/" @click="$emit('navigate')"><BrandLockup /></RouterLink>
       <button class="sidebar__close" type="button" aria-label="关闭导航" @click="$emit('close')"><AppIcon name="close" /></button>
     </div>
     <nav class="sidebar__nav" aria-label="主导航">

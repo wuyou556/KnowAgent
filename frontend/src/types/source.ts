@@ -35,3 +35,23 @@ export interface ConfirmRequest {
     }>
   }>
 }
+
+/** The list endpoint uses `status`, while single-source endpoints use `parse_status`. */
+export interface SourceListItem {
+  source_id: string
+  filename: string
+  status: ParseStatus
+  created_at: string
+}
+
+export interface SourceListResponse {
+  items: SourceListItem[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface SourceListQuery {
+  page?: number
+  page_size?: number
+}

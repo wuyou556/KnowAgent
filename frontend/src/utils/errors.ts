@@ -52,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Ignore debug pages and tracebacks even when accidentally placed in a JSON field. */
-function safeText(value: unknown): string | undefined {
+export function safeText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const text = value.trim()
   if (!text || /<\/?[a-z][^>]*>|traceback\b|\bFile ".+", line \d+/i.test(text)) return undefined

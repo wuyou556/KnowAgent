@@ -1,7 +1,7 @@
 import { readRequest, writeRequest } from './client'
 import { apiPaths } from './paths'
-import { assertSourceDetailResponse, assertSourceStatusResponse } from './responseGuards'
-import type { ConfirmRequest, SourceDetailResponse, SourceStatusResponse } from '../types/source'
+import { assertSourceDetailResponse, assertSourceListResponse, assertSourceStatusResponse } from './responseGuards'
+import type { ConfirmRequest, SourceDetailResponse, SourceListQuery, SourceListResponse, SourceStatusResponse } from '../types/source'
 
 export interface SourceRequestOptions {
   signal?: AbortSignal
@@ -55,4 +55,16 @@ export async function rejectSource(
   })
 
   return assertSourceStatusResponse(data)
+}
+
+export async function getSourceList(
+  query: SourceListQuery = {},
+  options: SourceRequestOptions = {},
+): Promise<SourceListResponse> {
+  const data = await readRequest({
+    url: apiPaths.sources,
+    params: { page: query.page ?? 1, page_size: query.page_size ?? 20 },
+    signal: options.signal,
+  })
+  return assertSourceListResponse(data)
 }

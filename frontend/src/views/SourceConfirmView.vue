@@ -1,83 +1,70 @@
 <template>
   <section class="page-container">
-    <PrototypeToolbar>
-      <label>画面 <select v-model="previewState"><option value="editing">编辑中</option><option value="submitting">提交中</option><option value="success">确认成功</option><option value="failure">提交失败</option><option value="rejected">拒绝成功</option></select></label>
-      <label>下次操作结果 <select v-model="nextOutcome" :disabled="busy"><option value="success">成功</option><option value="failure">失败</option></select></label>
-    </PrototypeToolbar>
     <header class="page-heading"><div><p class="eyebrow">整理的最后一步</p><h1>确认解析草稿</h1><p class="page-heading__description">检查知识点结构，让每一份知识都经过你的确认。</p></div><RouterLink class="text-button" :to="statusPath">返回状态页<AppIcon name="chevron" :size="14" /></RouterLink></header>
-    <div class="draft-layout">
+    <section v-if="loading" class="state-panel card"><div class="loading-orb"></div><strong>正在读取解析草稿</strong><span>正在读取 source {{ sourceId }}。</span></section>
+    <section v-else-if="loadError" class="state-panel card state-panel--error" role="alert"><SoftIllustration variant="error" /><strong>解析草稿暂时无法读取</strong><span>{{ loadError.message }}</span><div class="state-panel__actions"><button class="button button--secondary" type="button" @click="loadDraft">重新加载</button><RouterLink class="text-button" :to="statusPath">返回状态页</RouterLink></div></section>
+    <section v-else-if="!editableDraft" class="state-panel card"><SoftIllustration variant="empty" /><strong>{{ result?.parse_status === 'awaiting_confirm' ? '当前没有可编辑的草稿' : '这份来源当前不在待确认状态' }}</strong><span>{{ result?.parse_status === 'awaiting_confirm' ? '服务端尚未返回有效解析结果，请稍后刷新。' : `当前状态：${result?.parse_status || '未知'}` }}</span><RouterLink class="button button--secondary" :to="statusPath">返回状态页</RouterLink></section>
+    <div v-else class="draft-layout">
       <section class="draft-main card">
-        <div class="draft-main__intro"><div><span class="card-kicker">文档解析草稿</span><h2>{{ filename }}</h2><p>示例草稿 · 修改只保留在当前页面，离开后会重置。</p></div><StatusPill :label="completed ? (previewState === 'rejected' ? '模拟已拒绝' : '模拟已确认') : '等待确认'" :tone="completed ? 'success' : 'warning'" /></div>
-        <div v-if="previewState === 'failure'" class="inline-alert inline-alert--danger" role="alert"><AppIcon name="alert" /><div><strong>{{ operation === 'reject' ? '模拟拒绝失败' : '模拟提交失败' }}</strong><p>本地编辑内容已保留。可重新操作，无需重新填写。</p></div></div>
+        <div class="draft-main__intro"><div><span class="card-kicker">文档解析草稿</span><h2>{{ filename || sourceId }}</h2><p>修改只保留在当前页面，确认成功后由服务端重新生成最终知识树。</p></div><StatusPill :label="result?.parse_status === 'awaiting_confirm' ? '等待确认' : '状态已变化'" :tone="result?.parse_status === 'awaiting_confirm' ? 'warning' : 'neutral'" /></div>
+        <div v-if="submitError" class="inline-alert inline-alert--danger" role="alert"><AppIcon name="alert" /><div><strong>提交没有完成</strong><p>{{ submitError.message }} 编辑内容已保留，请先查询当前状态后再重试。</p></div></div>
+        <div v-if="needsStatusCheck" class="inline-alert inline-alert--warning" role="status"><AppIcon name="clock" /><div><strong>需要确认服务端状态</strong><p>为避免重复提交，请先查询这份 source 的最新状态。</p><button class="text-button" type="button" :disabled="checking" @click="checkCurrentStatus">{{ checking ? '正在查询…' : '查询当前状态' }}</button></div></div>
+        <div v-if="statusError" class="inline-alert inline-alert--danger" role="alert"><AppIcon name="alert" /><div><strong>状态查询失败</strong><p>{{ statusError.message }}</p></div></div>
         <p v-if="validationFailed" class="form-alert" role="alert"><AppIcon name="alert" :size="16" />请补全标记的标题或正文后再次确认。</p>
-        <template v-if="!completed">
-          <fieldset class="draft-fieldset" :disabled="busy"><legend class="sr-only">编辑三层知识点草稿</legend><DraftEditor ref="editor" :draft="draft" /></fieldset>
-          <div v-if="busy" class="submission-note" role="status"><span class="loading-orb loading-orb--small"></span>正在模拟{{ operation === 'reject' ? '拒绝' : '确认' }}，不会发送请求…</div>
-          <div class="draft-actions"><button class="button button--ghost button--danger-text" type="button" :disabled="busy" @click="openReject">拒绝草稿</button><button class="button button--primary" type="button" :disabled="busy" @click="openConfirm"><AppIcon name="check" :size="16" />{{ busy ? '正在模拟提交…' : '确认导入知识库' }}</button></div>
-        </template>
-        <div v-else class="success-inline" role="status"><SoftIllustration :variant="previewState === 'rejected' ? 'empty' : 'success'" /><h2>{{ previewState === 'rejected' ? '已模拟拒绝这份草稿' : '已模拟确认知识点' }}</h2><p>演示流程已完成，后端和知识库数据均未发生变化。</p><RouterLink class="button button--primary" :to="statusPath">查看模拟状态</RouterLink><RouterLink class="text-button" to="/knowledge">返回示例知识库</RouterLink></div>
+        <fieldset class="draft-fieldset" :disabled="busy || !canWrite"><legend class="sr-only">编辑三层知识点草稿</legend><DraftEditor ref="editor" :draft="editableDraft" /></fieldset>
+        <div v-if="busy" class="submission-note" role="status"><span class="loading-orb loading-orb--small"></span>正在提交到 KnowAgent…</div>
+        <div class="draft-actions"><button class="button button--ghost button--danger-text" type="button" :disabled="!canWrite" @click="openReject">拒绝草稿</button><button class="button button--primary" type="button" :disabled="!canWrite" @click="openConfirm"><AppIcon name="check" :size="16" />{{ busy ? '正在提交…' : '确认导入知识库' }}</button></div>
       </section>
-      <aside class="draft-side"><div class="side-note card"><AppIcon name="spark" :size="23" /><h3>确认前，看一眼这些</h3><ul><li>三层标题都可以直接修改。</li><li>三级知识点正文支持纯文本编辑。</li><li>检查结构和内容，再确认导入。</li></ul></div><div class="side-note side-note--muted card"><span class="card-kicker">原型边界</span><p>本页仅模拟编辑、确认和拒绝反馈。刷新页面会恢复示例草稿，不会保存数据。</p></div></aside>
+      <aside class="draft-side"><div class="side-note card"><AppIcon name="spark" :size="23" /><h3>确认前，看一眼这些</h3><ul><li>三层标题都可以直接修改。</li><li>三级知识点正文支持纯文本编辑。</li><li>确认和拒绝会写入服务端。</li></ul></div><div class="side-note side-note--muted card"><span class="card-kicker">编辑提示</span><p>提交失败时当前编辑内容会保留在页面中；先查询状态，确认仍可操作后再重试。</p></div></aside>
     </div>
-    <ElDialog v-model="confirmVisible" title="确认导入知识库？" width="420px" align-center class="prototype-modal">
-      <div class="dialog-notice"><span class="dialog-icon"><AppIcon name="check" :size="24" /></span><p>将以当前知识点结构完成确认。<br /><span>本次为静态演示，不会实际写入知识库。</span></p></div>
-      <template #footer><button class="button button--ghost" type="button" @click="confirmVisible = false">继续检查</button><button class="button button--primary" type="button" @click="simulateSubmit('confirm')">确认导入</button></template>
-    </ElDialog>
-    <ElDialog v-model="rejectVisible" title="拒绝当前草稿？" width="420px" align-center class="prototype-modal">
-      <div class="dialog-notice"><span class="dialog-icon dialog-icon--danger"><AppIcon name="alert" :size="24" /></span><p>这份草稿将不会进入知识库。<br /><span>本次仅演示拒绝反馈，不会删除任何数据。</span></p></div>
-      <template #footer><button class="button button--ghost" type="button" @click="rejectVisible = false">继续检查</button><button class="button button--danger" type="button" @click="simulateSubmit('reject')">确认拒绝</button></template>
-    </ElDialog>
+    <ElDialog v-model="confirmVisible" title="确认导入知识库？" width="420px" align-center class="prototype-modal"><div class="dialog-notice"><span class="dialog-icon"><AppIcon name="check" :size="24" /></span><p>将以当前知识点结构完成确认。<br /><span>服务端会重新生成完整标题和层级信息。</span></p></div><template #footer><button class="button button--ghost" type="button" @click="confirmVisible = false">继续检查</button><button class="button button--primary" type="button" :disabled="busy" @click="submitAction('confirm')">确认导入</button></template></ElDialog>
+    <ElDialog v-model="rejectVisible" title="拒绝当前草稿？" width="420px" align-center class="prototype-modal"><div class="dialog-notice"><span class="dialog-icon dialog-icon--danger"><AppIcon name="alert" :size="24" /></span><p>这份草稿将不会进入知识库。<br /><span>原始 source 会保留，解析草稿将被服务端清除。</span></p></div><template #footer><button class="button button--ghost" type="button" @click="rejectVisible = false">继续检查</button><button class="button button--danger" type="button" :disabled="busy" @click="submitAction('reject')">确认拒绝</button></template></ElDialog>
   </section>
 </template>
-
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ElDialog } from 'element-plus'
-import DraftEditor from '../features/sources/DraftEditor.vue'
 import AppIcon from '../components/common/AppIcon.vue'
-import PrototypeToolbar from '../components/common/PrototypeToolbar.vue'
 import SoftIllustration from '../components/common/SoftIllustration.vue'
 import StatusPill from '../components/common/StatusPill.vue'
-import { clonePrototypeDraft } from '../mocks/prototype'
-import { prototypeSession, mockFilename } from '../mocks/session'
+import DraftEditor from '../features/sources/DraftEditor.vue'
+import { createDraftSession } from '../features/sources/draftSession'
+import { getRecentSource } from '../utils/sourceSession'
 
 const route = useRoute()
+const router = useRouter()
 const sourceId = String(route.params.sourceId)
 const statusPath = `/sources/${encodeURIComponent(sourceId)}`
-const filename = prototypeSession.filenameBySource[sourceId] || mockFilename
-const draft = ref(clonePrototypeDraft())
-const editor = ref<InstanceType<typeof DraftEditor> | null>(null)
-const previewState = ref<'editing' | 'submitting' | 'success' | 'failure' | 'rejected'>('editing')
-const nextOutcome = ref<'success' | 'failure'>('success')
+const filename = getRecentSource(sourceId)?.filename || ''
+const session = createDraftSession(sourceId)
+const { result, draft: editableDraft, loading, busy, checking, loadError, submitError, statusError, needsStatusCheck, canWrite, load, checkStatus, submit } = session
+const validationFailed = ref(false)
 const confirmVisible = ref(false)
 const rejectVisible = ref(false)
-const validationFailed = ref(false)
-const operation = ref<'confirm' | 'reject'>('confirm')
-const busy = computed(() => previewState.value === 'submitting')
-const completed = computed(() => previewState.value === 'success' || previewState.value === 'rejected')
-let timer: ReturnType<typeof setTimeout> | undefined
+const editor = ref<InstanceType<typeof DraftEditor> | null>(null)
 
-watch(previewState, (state) => {
-  if (state !== 'submitting') clearTimeout(timer)
-  if (state === 'success' || state === 'rejected') prototypeSession.statusBySource[sourceId] = state === 'success' ? 'confirmed' : 'rejected'
-})
+function loadDraft() {
+  validationFailed.value = false
+  void load()
+}
+function checkCurrentStatus() {
+  validationFailed.value = false
+  void checkStatus()
+}
 function openConfirm() {
   validationFailed.value = !editor.value?.validate()
   if (!validationFailed.value) confirmVisible.value = true
 }
 function openReject() { rejectVisible.value = true }
-function simulateSubmit(action: 'confirm' | 'reject') {
-  if (busy.value) return
+async function submitAction(action: 'confirm' | 'reject') {
   confirmVisible.value = false
   rejectVisible.value = false
-  operation.value = action
-  previewState.value = 'submitting'
-  const outcome = nextOutcome.value
-  clearTimeout(timer)
-  timer = setTimeout(() => {
-    previewState.value = outcome === 'failure' ? 'failure' : action === 'reject' ? 'rejected' : 'success'
-  }, 1100)
+  const succeeded = await submit(action)
+  if (!succeeded || !result.value) return
+  await router.push(action === 'confirm' ? '/knowledge' : statusPath)
 }
-onBeforeUnmount(() => clearTimeout(timer))
+
+onMounted(() => void loadDraft())
+onBeforeUnmount(() => session.dispose())
 </script>

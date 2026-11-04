@@ -1,6 +1,6 @@
 import { ApiError } from '../utils/errors'
 import type { KnowledgePointNode, SourceTreeResponse } from '../types/knowledge'
-import type { SourceDetailResponse, SourceStatusResponse, UploadResponse } from '../types/source'
+import type { SourceDetailResponse, SourceListResponse, SourceStatusResponse, UploadResponse } from '../types/source'
 
 function invalidResponse(field: string): ApiError {
   return new ApiError({
@@ -86,4 +86,25 @@ export function assertSourceTreeResponse(value: unknown): SourceTreeResponse {
       }
     }),
   }
+}
+
+export function assertSourceListResponse(value: unknown): SourceListResponse {
+  const data = record(value, 'source list')
+  const total = integer(data.total, 'total')
+  const page = integer(data.page, 'page')
+  const pageSize = integer(data.page_size, 'page_size')
+  if (total < 0 || page < 1 || pageSize < 1 || pageSize > 100) throw invalidResponse('pagination')
+  const items = array(data.items, 'items').map((value) => {
+    const item = record(value, 'source list item')
+    const createdAt = string(item.created_at, 'created_at')
+    if (Number.isNaN(Date.parse(createdAt))) throw invalidResponse('created_at')
+    return {
+      source_id: string(item.source_id, 'source_id'),
+      filename: string(item.filename, 'filename'),
+      status: string(item.status, 'status'),
+      created_at: createdAt,
+    }
+  })
+  if (items.length > pageSize || items.length > total) throw invalidResponse('items')
+  return { items, total, page, page_size: pageSize }
 }

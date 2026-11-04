@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/knowledge' },
+  { path: '/', name: 'home', component: () => import('../views/HomeView.vue'), meta: { title: '首页' } },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue'), meta: { title: '知识库' } },
   { path: '/upload', name: 'upload', component: () => import('../views/UploadView.vue'), meta: { title: '上传 Markdown' } },
   { path: '/sources/:sourceId', name: 'source-status', component: () => import('../views/SourceStatusView.vue'), meta: { title: '解析状态' } },

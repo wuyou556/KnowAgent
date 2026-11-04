@@ -8,7 +8,7 @@
     </template>
     <template v-else>
       <div class="upload-file"><span class="upload-file__icon"><AppIcon name="file" /></span><div class="upload-file__meta"><strong>{{ file.name }}</strong><span>{{ formatFileSize(file.size) }}</span></div><button class="icon-button" type="button" aria-label="移除文件" @click="emit('remove')"><AppIcon name="close" :size="17" /></button></div>
-      <div class="upload-zone__actions"><button class="button button--ghost" type="button" @click="openPicker">更换文件</button><button class="button button--primary" type="button" @click="emit('submit')">开始模拟上传<AppIcon name="upload" :size="16" /></button></div>
+      <div class="upload-zone__actions"><button class="button button--ghost" type="button" @click="openPicker">更换文件</button><button class="button button--primary" type="button" @click="emit('submit')">开始上传<AppIcon name="upload" :size="16" /></button></div>
     </template>
   </div>
 </template>
