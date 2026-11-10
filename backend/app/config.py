@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
 
+    # Agent 配置
+    AGENT_MODEL: str = "deepseek-flash"
+    AGENT_TEMPERATURE: float = 0.4
+    AGENT_MAX_TOOL_CALLS: int = 8   # 单轮任务最大工具调用次数
+
     # Qwen
     QWEN_API_KEY: str = ""
     QWEN_BASE_URL: str = ""

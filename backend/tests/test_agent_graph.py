@@ -1,0 +1,94 @@
+"""Main Agent Graph 骨架测试：用假模型跑通 agent → tools → agent 循环，不调真实 API。"""
+
+import asyncio
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+from app.agent.graph import build_graph
+from tests.agent_fakes import make_llm as _make_llm
+
+
+def _run(graph, text: str = "hi", **extra):
+    return asyncio.run(
+        graph.ainvoke({"messages": [HumanMessage(text)], "session_id": "s1", **extra})
+    )
+
+
+def test_tool_loop_message_order():
+    llm = _make_llm([
+        AIMessage(content="", tool_calls=[{"name": "echo", "args": {}, "id": "call_1"}]),
+        AIMessage(content="done"),
+    ])
+    result = _run(build_graph(llm))
+
+    msgs = result["messages"]
+    assert [type(m) for m in msgs] == [HumanMessage, AIMessage, ToolMessage, AIMessage]
+    assert msgs[1].tool_calls[0]["id"] == "call_1"
+    assert msgs[2].tool_call_id == "call_1"
+    assert msgs[2].name == "echo"
+    assert result["final_response"] == "done"
+
+
+def test_system_prompt_not_in_state_but_sent_to_llm():
+    llm = _make_llm([
+        AIMessage(content="", tool_calls=[{"name": "echo", "args": {}, "id": "call_1"}]),
+        AIMessage(content="done"),
+    ])
+    result = _run(build_graph(llm))
+
+    assert not any(isinstance(m, SystemMessage) for m in result["messages"])
+    # 两次 LLM 调用（工具前、工具后），每次都恰好以一条 SystemMessage 开头
+    assert len(llm.calls) == 2
+    for call in llm.calls:
+        assert isinstance(call[0], SystemMessage)
+        assert sum(isinstance(m, SystemMessage) for m in call) == 1
+
+
+def test_no_tool_call_goes_straight_to_post_process():
+    llm = _make_llm([AIMessage(content="直接回答")])
+    result = _run(build_graph(llm))
+
+    assert [type(m) for m in result["messages"]] == [HumanMessage, AIMessage]
+    assert result["final_response"] == "直接回答"
+    assert len(llm.calls) == 1
+
+
+def test_multiple_tool_calls_each_get_tool_message():
+    llm = _make_llm([
+        AIMessage(content="", tool_calls=[
+            {"name": "a", "args": {}, "id": "call_a"},
+            {"name": "b", "args": {}, "id": "call_b"},
+        ]),
+        AIMessage(content="done"),
+    ])
+    result = _run(build_graph(llm))
+
+    tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert [m.tool_call_id for m in tool_msgs] == ["call_a", "call_b"]
+
+
+def test_tool_call_count_reset_each_turn():
+    llm = _make_llm([AIMessage(content="ok")])
+    # 模拟上一轮遗留的计数，新一轮入口应清零
+    result = _run(build_graph(llm), tool_call_count=5)
+
+    assert result["tool_call_count"] == 0
+
+
+def test_tools_are_bound_to_llm():
+    from pydantic import BaseModel
+
+    from app.tools.registry import ToolRegistry
+    from app.tools.schemas import ToolSpec
+
+    class EchoArgs(BaseModel):
+        text: str
+
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        name="echo", description="原样返回", args_schema=EchoArgs, executor=lambda a: a.text,
+    ))
+    llm = _make_llm([AIMessage(content="ok")])
+    _run(build_graph(llm, registry))
+
+    assert llm.bound_tools[0]["function"]["name"] == "echo"
