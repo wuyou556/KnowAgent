@@ -1,6 +1,7 @@
 <template>
   <svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <template v-if="name === 'library'"><path d="M4 4h5v16H4zM12 4h4v16h-4zM18 5l3 14" /></template>
+    <template v-else-if="name === 'book'"><path d="M4 5.5a2 2 0 0 1 2-2c2.3 0 4.2.7 6 2.2v14c-1.8-1.5-3.7-2.2-6-2.2a2 2 0 0 0-2 2z" /><path d="M20 5.5a2 2 0 0 0-2-2c-2.3 0-4.2.7-6 2.2v14c1.8-1.5 3.7-2.2 6-2.2a2 2 0 0 1 2 2z" /></template>
     <template v-else-if="name === 'upload'"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5" /></template>
     <template v-else-if="name === 'file'"><path d="M14 3H5v18h14V8l-5-5Z" /><path d="M14 3v5h5M8 12h8m-8 4h6" /></template>
     <template v-else-if="name === 'search'"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></template>
@@ -16,7 +17,7 @@
 </template>
 <script setup lang="ts">
 withDefaults(defineProps<{
-  name: 'library' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus'
+  name: 'library' | 'book' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus'
   size?: number
 }>(), { size: 20 })
 </script>
