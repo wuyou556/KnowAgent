@@ -8,3 +8,6 @@
 - embed worker 的 `except KnowAgentError` 分支目前是防御性的——`embeddings_batch` 抛的是裸异常（OpenAI SDK / ValueError），没包成 `KnowAgentError`，实际基本只走 `except Exception` 保守重试。要更精细的日志分级，得给 `embeddings_batch` 也包一层 retryable 异常
 - `run_worker` 把 stale 超时写死成 40 分钟，对几十秒一条的 embed 太松
 - `full_title` 全局 UNIQUE，L1 的 `full_title` 就是它自己的 `title`，两个不同文件拆出同名 L1 会在 confirm 时撞 UNIQUE。后续要么接受「L1 标题全局唯一」，要么 L1 的 `full_title` 也带 source 标识
+- 现工具调用到上限直接强制结束回答问题，后续改为用户确认后继续执行
+- checkpoint目前为单连接，只持有一个数据库链接，请求串行排队，后期需要扩展
+- 前端少一个获取历史记录列表的接口

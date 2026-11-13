@@ -51,6 +51,27 @@ Agent 编排层（LangGraph）
 
 **核心原则：LangGraph 负责流程编排，不负责实现所有业务。**
 
+### 各组件职责边界
+
+| 范围 | LangGraph 负责 | 项目代码负责 |
+|---|---|---|
+| Agent 流程 | `StateGraph`、节点、条件边、循环边和子图运行 | 节点逻辑、路由规则和业务流程 |
+| State | State 合并、消息 reducer 和 Checkpoint | State 字段、字段生命周期和每轮重置 |
+| 会话上下文 | Checkpointer、`thread_id` 对应的状态恢复 | 用户权限、会话归属、标题、列表、归档和删除 |
+| 流式运行 | 消息、更新和自定义事件流 | 主 Agent 输出过滤、SSE 协议和前端事件 |
+| 暂停恢复 | `interrupt()` 和 `Command(resume=...)` | 确认条件、权限、过期规则和副作用幂等 |
+
+本项目使用自定义 `StateGraph`，不直接使用高层 Agent 封装。普通 Tool 与 Graph Tool 统一经过项目的 `ToolRegistry` 和 `ToolExecutor`，由项目实现工具权限、调用次数、参数错误反馈、超时、重试和工具事件。LangGraph 负责多步骤 Graph 编排，不替代一次工具调用的业务执行器。
+
+存储边界固定为：
+
+- 会话内消息和 Graph 运行状态：LangGraph Checkpointer。
+- 会话标题、用户归属、归档状态等产品数据：业务数据库。
+- 知识点、学习记录、掌握度和长期记忆：业务 Service 及业务数据存储。
+- 工具执行审计：业务日志或审计表。
+
+暂不使用 LangGraph Store 作为第二套长期记忆存储。
+
 ---
 
 ## 二、Main Agent Graph 设计
@@ -152,8 +173,10 @@ Tool Executor
 注意：
 
 - Graph State 是当前执行过程中的状态。
-- 数据库中的对话历史负责跨请求保存普通聊天消息。
-- 不把所有历史消息、知识库正文和完整记忆文件塞进 State。
+- LangGraph Checkpointer 负责跨请求保存会话内消息和 Graph State，并通过稳定的 `thread_id` 恢复。
+- 产品层的会话标题、归属、归档和删除由业务数据库负责，不由 Checkpointer 替代。
+- Checkpoint 中保留完整的 AI tool call 与 ToolMessage，不手动拆出第二套消息历史。
+- 不把知识库正文和完整记忆文件无边界地塞进 State。
 - 暂时不设计上下文压缩、摘要和自动裁剪机制。
 
 ---
@@ -227,8 +250,9 @@ ToolMessage
 
 - 普通 Tool：同步执行。
 - 第一阶段 Graph Tool：同步执行。
-- 后续需要用户参与的专项 Graph：支持暂停与恢复。
-- Checkpointer、interrupt、任务恢复 API 留到实现 Review Graph 时确定。
+- Graph Tool 默认不自动重跑整个子图，除非业务确认重跑安全且具备幂等性。
+- Checkpointer 用于会话上下文和 Graph 状态保存。
+- 第一阶段不开放通用未完成任务恢复；后续需要用户参与的专项 Graph，再使用 `interrupt()` 与 `Command(resume=...)` 设计明确的暂停恢复流程。
 
 ---
 
@@ -313,7 +337,8 @@ app/
    - 支持将未来的专项 Graph 注册为 Tool，先用测试 Graph 验证。
 
 6. **会话消息管理**
-   - 接入现有会话历史存储，实现多轮对话。
+   - 接入 LangGraph Checkpointer，实现基于 `thread_id` 的多轮对话。
+   - 明确每轮临时 State 重置规则。
 
 7. **SSE 事件整合**
    - 统一转发文本增量、工具状态和执行结果。
@@ -333,7 +358,7 @@ app/
 | Web 搜索 | Web Service 接入 |
 | Review Graph | 复习模块 |
 | Research Graph | 知识研究模块 |
-| Graph 暂停恢复 | Review Graph 阶段 |
+| Graph 通用任务恢复入口 | 后续专项工作流和人工确认阶段 |
 | 写入审批完整流程 | 权限与安全阶段 |
 | 上下文压缩与管理 | 后续单独设计 |
 | MCP 集成 | MCP 架构确定后 |
@@ -343,13 +368,14 @@ app/
 ## 十、最终架构原则
 
 1. **主 Agent 统一决策**：所有用户请求从 Main Agent 进入。
-2. **LangGraph 负责编排**：主流程使用自定义 StateGraph。
+2. **LangGraph 负责编排**：主流程和专项流程使用自定义 StateGraph；Checkpointer 负责会话内 State 持久化。
 3. **专项 Graph Tool 化**：由主 Agent 通过标准 Tool Calling 自主选择。
-4. **工具统一执行**：普通 Tool 和 Graph Tool 走统一注册、校验和执行体系。
+4. **工具统一执行**：普通 Tool 和 Graph Tool 走统一注册、校验和执行体系，LangGraph 不替代项目工具执行策略。
 5. **业务逻辑独立**：Graph 调度 Service，Service 不依赖 Graph。
 6. **状态彼此隔离**：主 Graph 和专项 Graph 使用独立 State。
-7. **事件统一输出**：Agent、Tool、Graph 的执行状态通过统一事件流反馈。
-8. **渐进式扩展**：第一阶段完成通用骨架，不提前实现未讨论的业务。
+7. **会话边界清晰**：Checkpointer 保存会话内 Graph State，业务数据库保存产品数据和领域数据。
+8. **事件统一输出**：Agent、Tool、Graph 的执行状态通过统一事件流反馈。
+9. **渐进式扩展**：第一阶段完成通用骨架，不提前实现未讨论的业务。
 
 **第一阶段重点：把 State、路由、Tool 执行边界、Graph Tool 接口、流式事件这五个基础设计做好。**
 

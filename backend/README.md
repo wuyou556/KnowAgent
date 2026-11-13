@@ -47,7 +47,7 @@ alembic upgrade head
 ### 6. 启动开发服务器
 
 ```bash
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m app.main
 ```
 
 访问：
@@ -90,3 +90,53 @@ alembic upgrade head    # 重新应用所有迁移
 ### RAG 相关表
 - `knowledge_chunks`: 文档分块与向量
 - `knowledge_supplements`: MCP 外部知识补充
+
+
+## Agent PostgreSQL Checkpointer
+
+Agent 使用 PostgreSQL Checkpointer 保存会话消息和 Graph State。启动时先连接数据库、执行一次 `setup()`，再构建共享 Graph；应用关闭时撤下 Graph 并关闭连接。数据库初始化失败会阻止应用启动，不回退到内存模式。
+
+在 `backend/.env` 中配置（可参考 `.env.example`）：
+
+```dotenv
+AGENT_CHECKPOINT_DATABASE_URL=postgresql://knowagent:knowagent123@localhost:5432/knowagent
+AGENT_CHECKPOINT_CONNECT_TIMEOUT=5
+```
+
+这里使用 psycopg 的 PostgreSQL URI，不能直接填写 SQLAlchemy 的 `postgresql+psycopg://` 地址。Checkpointer 可以使用与业务表相同的数据库，也可以使用单独的数据库。运行账号需要能够创建 Checkpointer 的表和索引。
+
+先在项目根目录启动 `docker compose up -d postgres`，在 `backend` 目录安装 `requirements.txt`，然后执行 `python -m app.main`。Windows 的 psycopg 异步连接需要 Selector 事件循环，该入口已经配置；不要在应用启动后再尝试切换事件循环。
+
+- 应用启动后通过 `app.state.agent_graph` 复用同一个 Graph。
+- `app.state.agent_checkpointer` 持有当前应用生命周期内的 Checkpointer。
+- `stream_agent` 每轮只提交当前用户消息，`session_id` 映射为 `thread_id`。
+- Checkpointer 使用 `from_conn_string` 管理异步连接，连接参数由官方实现配置；本阶段采用单连接，不另外建立连接池。
+- Checkpoint 表由 Checkpointer 的 `setup()` 管理，不加入业务 ORM，也不由业务 Alembic 迁移管理。
+- 序列化只允许框架默认安全类型，禁用 pickle 回退。后续如需持久化自定义类型，应单独审查并明确添加允许项。
+- Agent HTTP/SSE 路由为 `POST /api/v1/agent/chat`，请求体为 `session_id` 和 `message`，响应为 `text/event-stream`。
+- 会话标题、归属、归档和删除仍是业务数据；不新增手动消息历史表或 LangGraph Store。
+
+执行本课测试：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_checkpointer.py tests/test_checkpoint_postgres.py -q -p no:cacheprovider
+```
+
+`test_checkpointer.py` 不连接外部服务；`test_checkpoint_postgres.py` 连接配置的 PostgreSQL，每条需要建表的用例创建随机临时 schema，并在结束时仅删除该 schema。测试使用假模型，不发送真实 LLM 请求。可用 `-m "not postgres"` 排除此标记的 Checkpointer 集成测试；其他原有数据库测试未使用该标记，仍需要数据库。
+
+
+## Agent Chat API
+
+`POST /api/v1/agent/chat` 接收：
+
+```json
+{"session_id": "session-001", "message": "你好"}
+```
+
+成功时返回 SSE，事件包括 `agent_started`、`message_delta`、`tool_started`、`tool_completed`、`agent_completed` 和 `agent_error`。工具事件只包含工具展示名、调用 ID 和成功状态，不包含参数或原始结果。`session_id` 和 `message` 都不能为空白字符串；`message` 最多 8000 个字符。
+
+Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失败时返回 `422`。客户端断开连接时，流会关闭上游 Agent 生成器，不再伪造 `agent_completed`。
+
+前端接入的完整请求、SSE 事件、错误和会话限制说明见 [API_AGENT_CHAT.md](API_AGENT_CHAT.md)。
+
+会话历史读取接口的待实现契约见 [API_AGENT_HISTORY.md](API_AGENT_HISTORY.md)。该接口目前尚未注册，供前端预先实现调用逻辑。
