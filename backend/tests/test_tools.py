@@ -233,8 +233,9 @@ def test_graph_tool_failures_become_error_tool_messages():
 
     tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert [m.status for m in tool_msgs] == ["error", "error"]
-    assert "不存在" in tool_msgs[0].content
-    assert "参数校验失败" in tool_msgs[1].content
+    assert [m.tool_call_id for m in tool_msgs] == ["c2", "c1"]
+    assert "参数校验失败" in tool_msgs[0].content
+    assert "不存在" in tool_msgs[1].content
     # 失败也要让图跑完，LLM 看到错误后给出最终回答
     assert result["final_response"] == "done"
 

@@ -1,4 +1,6 @@
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from urllib.parse import urlsplit
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,6 +33,17 @@ class Settings(BaseSettings):
     AGENT_MODEL: str = "deepseek-flash"
     AGENT_TEMPERATURE: float = 0.4
     AGENT_MAX_TOOL_CALLS: int = 8   # 单轮任务最大工具调用次数
+    # psycopg URI，与 SQLAlchemy 的 DATABASE_URL 分开配置
+    AGENT_CHECKPOINT_DATABASE_URL: str = "postgresql://knowagent:knowagent123@localhost:5432/knowagent"
+    AGENT_CHECKPOINT_CONNECT_TIMEOUT: int = Field(default=5, gt=0)
+
+    @field_validator("AGENT_CHECKPOINT_DATABASE_URL")
+    @classmethod
+    def validate_checkpoint_database_url(cls, value: str) -> str:
+        value = value.strip()
+        if urlsplit(value).scheme not in {"postgresql", "postgres"}:
+            raise ValueError("AGENT_CHECKPOINT_DATABASE_URL 必须使用 postgresql:// 或 postgres:// URI")
+        return value
 
     # Qwen
     QWEN_API_KEY: str = ""

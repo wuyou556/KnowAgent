@@ -15,7 +15,6 @@ async def stream_agent(graph, session_id: str, user_input: str) -> AsyncIterator
         "messages": [{"role": "user", "content": user_input}],
     }
 
-    # thread_id 暂未生效（没有 checkpointer），会话持久化阶段接入
     config = {"configurable": {"thread_id": session_id}}
 
     try:

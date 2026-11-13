@@ -3,9 +3,12 @@
 import asyncio
 
 from langchain_core.messages import AIMessage
+from pydantic import BaseModel
 
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
+from app.tools.registry import ToolRegistry
+from app.tools.schemas import ToolSpec
 from tests.agent_fakes import FailingFakeChatModel, make_llm
 
 
@@ -36,11 +39,22 @@ def test_tool_round_emits_no_empty_delta_and_no_tool_output():
         AIMessage(content="", tool_calls=[{"name": "echo", "args": {}, "id": "call_1"}]),
         AIMessage(content="done"),
     ])
-    events = _collect(build_graph(llm))
 
+    class EmptyArgs(BaseModel):
+        pass
+
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        name="echo", description="回显", args_schema=EmptyArgs, executor=lambda args: "tool output",
+    ))
+    events = _collect(build_graph(llm, registry))
+
+    assert [e["type"] for e in events if e["type"].startswith("tool_")] == [
+        "tool_started", "tool_completed",
+    ]
     deltas = [e for e in events if e["type"] == "message_delta"]
     assert all(d["content"] for d in deltas)
-    # messages 流里也会出现 tools 节点写入的 ToolMessage（content="stub"，无 tag），
+    # messages 流里也会出现 tools 节点写入的 ToolMessage（content="tool output"，无 tag），
     # 必须靠 tag 过滤挡掉，不能当成回答推给前端
     assert _deltas(events) == "done"
     assert events[-1] == {"type": "agent_completed", "final_response": "done"}

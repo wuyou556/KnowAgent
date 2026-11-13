@@ -4,7 +4,7 @@ import json
 import re
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
 
 
@@ -19,6 +19,17 @@ class RecordingFakeChatModel(GenericFakeChatModel):
         return self
 
     async def ainvoke(self, input, config=None, **kwargs):
+        # 模拟真实接口的协议约束，避免假模型接受缺失或重复的工具结果。
+        pending = set()
+        for message in input:
+            if isinstance(message, ToolMessage):
+                assert message.tool_call_id in pending, "工具结果缺少对应调用或重复返回"
+                pending.remove(message.tool_call_id)
+            else:
+                assert not pending, f"工具调用缺少 ToolMessage: {pending}"
+                if isinstance(message, AIMessage):
+                    pending = {tc["id"] for tc in message.tool_calls}
+        assert not pending, f"工具调用缺少 ToolMessage: {pending}"
         self.calls.append(list(input))
         return await super().ainvoke(input, config, **kwargs)
 

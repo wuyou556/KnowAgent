@@ -1,23 +1,31 @@
 import asyncio
 from typing import Literal
 
-from langchain_core.messages import ToolMessage, AIMessage, SystemMessage
+from langchain_core.messages import ToolCall, ToolMessage, AIMessage, SystemMessage
 from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 
 from app.agent.state import AgentState
+from app.config import get_settings
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
+from app.tools.schemas import ToolPermission
 
 # 只打在主 Agent 的 LLM 上，service 层据此过滤流式 token，
 # 避免子图 / 工具内部的 LLM 输出混进回答
 MAIN_AGENT_TAG = "main-agent"
 
-def build_graph(llm, registry: ToolRegistry | None = None):
+def build_graph(
+    llm,
+    registry: ToolRegistry | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+):
 
     registry = registry or ToolRegistry()
     tools = registry.to_openai_tools()
     executor = ToolExecutor(registry)
+    settings = get_settings()
 
     if tools:
         llm = llm.bind_tools(tools)
@@ -25,8 +33,14 @@ def build_graph(llm, registry: ToolRegistry | None = None):
 
     #  -- 节点 --
     def load_context(state: AgentState):
-        # 计数是「单轮」限制，每轮入口重置，否则多轮对话会累加
-        return {"tool_call_count": 0}
+        # 每个用户轮次入口清空临时字段；工具循环不会经过此节点
+        return {
+            "tool_call_count": 0,
+            "pending_tool_calls": [],
+            "rejected_tool_messages": [],
+            "final_response": "",
+            "error_info": "",
+        }
 
     def prepare_messages(state: AgentState):
         return {"system_prompt": "你是专业的笔记管理助手"}
@@ -41,13 +55,70 @@ def build_graph(llm, registry: ToolRegistry | None = None):
         return {"messages": [response]}
 
     def validate_tool_calls(state: AgentState) -> dict:
-        return {}
+        tool_calls = state["messages"][-1].tool_calls
+        tool_call_count = state["tool_call_count"]
+        max_tool_call_count = settings.AGENT_MAX_TOOL_CALLS
+
+        allowed: list[ToolCall] = []
+        rejected_messages: list[ToolMessage] = []
+
+        for tc in tool_calls:
+            spec = registry.get(tc["name"])
+            # 检查工具是否存在
+            if spec is None:
+                available = ", ".join(registry.names()) or "(无)"
+                rejected_messages.append(
+                    ToolMessage(
+                        content=f"工具 {tc['name']} 不存在。可用工具：{available}",
+                        tool_call_id=tc["id"],
+                        name=tc["name"],
+                        status="error",
+                    )
+                )
+                continue
+            # 工具执行数达上限
+            if tool_call_count + len(allowed) >= max_tool_call_count:
+                rejected_messages.append(
+                    ToolMessage(
+                        content=(
+                            f"工具调用次数已达上限（{max_tool_call_count} 次）。"
+                            "请根据已有信息直接回答，不要再调用工具。若信息不足以支撑回答，请不要编造答案，请向用户说明。"
+                        ),
+                        tool_call_id=tc["id"],
+                        name=tc["name"],
+                        status="error",
+                    )
+                )
+                continue
+            # 权限检查
+            if spec.permission != ToolPermission.READ:
+                rejected_messages.append(
+                    ToolMessage(
+                        content=(
+                            f"工具 {tc['name']} 需要用户确认（权限：{spec.permission.value}），"
+                            "当前阶段不支持写操作，请勿调用。"
+                        ),
+                        tool_call_id=tc["id"],
+                        name=tc["name"],
+                        status="error",
+                    )
+                )
+                continue
+            # 放行
+            allowed.append(tc)
+
+        return {
+            "pending_tool_calls": allowed,
+            "tool_call_count": tool_call_count + len(allowed),
+            "rejected_tool_messages": rejected_messages,
+        }
 
     async def run_tools(state: AgentState) -> dict:
-        last = state["messages"][-1]
+        pending = state.get("pending_tool_calls", [])
+        rejected = state.get("rejected_tool_messages", [])
         writer = get_stream_writer()
 
-        async def run_one(tc) -> ToolMessage:
+        async def run_one(tc: ToolCall) -> ToolMessage:
             spec = registry.get(tc["name"])
             display = spec.display_name if spec and spec.display_name else tc["name"]
 
@@ -68,8 +139,13 @@ def build_graph(llm, registry: ToolRegistry | None = None):
                 status="error",
             )
 
-        tool_messages = await asyncio.gather(*[run_one(tc) for tc in last.tool_calls])
-        return {"messages": list(tool_messages)}
+        executed = await asyncio.gather(*[run_one(tc) for tc in pending])
+
+        return {
+            "messages": list(executed) + list(rejected),
+            "pending_tool_calls": [],
+            "rejected_tool_messages": [],
+        }
 
     def post_process(state: AgentState) -> dict:
         return {"final_response": state["messages"][-1].text}
@@ -105,4 +181,4 @@ def build_graph(llm, registry: ToolRegistry | None = None):
     builder.add_edge("tools", "agent")
     builder.add_edge("post_process", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)

@@ -24,6 +24,7 @@ langchain-openai==1.6.7
 langchain-protocol==0.0.19
 langgraph==1.2.12
 langgraph-checkpoint==4.2.0
+langgraph-checkpoint-postgres==3.1.2
 langgraph-prebuilt==1.1.0
 langgraph-sdk==0.4.5
 langsmith==0.14.3
@@ -37,6 +38,7 @@ packaging==26.3
 pgvector==0.3.4
 psycopg==3.2.3
 psycopg-binary==3.2.3
+psycopg-pool==3.3.3
 pydantic==2.9.2
 pydantic-settings==2.5.2
 pydantic_core==2.23.4

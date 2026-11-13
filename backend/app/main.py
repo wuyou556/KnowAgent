@@ -1,9 +1,15 @@
+import asyncio
 import logging
+import sys
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.config import get_settings
+from app.agent.checkpointer import open_checkpointer
+from app.agent.graph import build_graph
+from app.llm.client import create_chat_model
 from app.api.v1 import api_router
 from app.exceptions import (KnowAgentError, DuplicateError, LLMError, LLMOutputError,
                              NotFoundError, StorageError, ValidationError)
@@ -12,9 +18,24 @@ settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with open_checkpointer(settings) as checkpointer:
+        graph = build_graph(create_chat_model(), checkpointer=checkpointer)
+        app.state.agent_checkpointer = checkpointer
+        app.state.agent_graph = graph
+        try:
+            yield
+        finally:
+            # 先撤下 Graph，再退出 Checkpointer 上下文关闭连接。
+            del app.state.agent_graph
+            del app.state.agent_checkpointer
+
+
 app = FastAPI(
     title=settings.APP_NAME,
     debug=settings.DEBUG,
+    lifespan=lifespan,
 )
 
 # CORS 配置（开发环境允许所有来源）
@@ -104,5 +125,8 @@ async def unhandled_error_handler(request: Request, exc: Exception):
     )
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        # psycopg 的异步连接不支持 Windows 默认的 ProactorEventLoop。
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

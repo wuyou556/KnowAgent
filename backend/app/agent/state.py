@@ -1,9 +1,14 @@
 from typing import NotRequired
+
+from langchain_core.messages import ToolCall, ToolMessage
 from langgraph.graph import MessagesState
 
 class AgentState(MessagesState):
     session_id: str
     system_prompt: NotRequired[str]
-    tool_call_count: NotRequired[int]   # 本轮计数，load_context 每轮重置为 0
+    tool_call_count: NotRequired[int]  # 本轮计数，load_context 每轮重置为 0
     final_response: NotRequired[str]
     error_info: NotRequired[str]
+    # validate 写入、tools 消费后清空的临时字段
+    pending_tool_calls: NotRequired[list[ToolCall]]
+    rejected_tool_messages: NotRequired[list[ToolMessage]]

@@ -3,9 +3,25 @@
 import asyncio
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from pydantic import BaseModel
 
 from app.agent.graph import build_graph
+from app.tools.registry import ToolRegistry
+from app.tools.schemas import ToolSpec
 from tests.agent_fakes import make_llm as _make_llm
+
+
+class EmptyArgs(BaseModel):
+    pass
+
+
+def _registry(*names):
+    registry = ToolRegistry()
+    for name in names:
+        registry.register(ToolSpec(
+            name=name, description=name, args_schema=EmptyArgs, executor=lambda args: "ok",
+        ))
+    return registry
 
 
 def _run(graph, text: str = "hi", **extra):
@@ -19,13 +35,14 @@ def test_tool_loop_message_order():
         AIMessage(content="", tool_calls=[{"name": "echo", "args": {}, "id": "call_1"}]),
         AIMessage(content="done"),
     ])
-    result = _run(build_graph(llm))
+    result = _run(build_graph(llm, _registry("echo")))
 
     msgs = result["messages"]
     assert [type(m) for m in msgs] == [HumanMessage, AIMessage, ToolMessage, AIMessage]
     assert msgs[1].tool_calls[0]["id"] == "call_1"
     assert msgs[2].tool_call_id == "call_1"
     assert msgs[2].name == "echo"
+    assert msgs[2].status == "success"
     assert result["final_response"] == "done"
 
 
@@ -34,7 +51,7 @@ def test_system_prompt_not_in_state_but_sent_to_llm():
         AIMessage(content="", tool_calls=[{"name": "echo", "args": {}, "id": "call_1"}]),
         AIMessage(content="done"),
     ])
-    result = _run(build_graph(llm))
+    result = _run(build_graph(llm, _registry("echo")))
 
     assert not any(isinstance(m, SystemMessage) for m in result["messages"])
     # 两次 LLM 调用（工具前、工具后），每次都恰好以一条 SystemMessage 开头
@@ -61,10 +78,11 @@ def test_multiple_tool_calls_each_get_tool_message():
         ]),
         AIMessage(content="done"),
     ])
-    result = _run(build_graph(llm))
+    result = _run(build_graph(llm, _registry("a", "b")))
 
     tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert [m.tool_call_id for m in tool_msgs] == ["call_a", "call_b"]
+    assert all(m.status == "success" for m in tool_msgs)
 
 
 def test_tool_call_count_reset_each_turn():
@@ -76,11 +94,6 @@ def test_tool_call_count_reset_each_turn():
 
 
 def test_tools_are_bound_to_llm():
-    from pydantic import BaseModel
-
-    from app.tools.registry import ToolRegistry
-    from app.tools.schemas import ToolSpec
-
     class EchoArgs(BaseModel):
         text: str
 
