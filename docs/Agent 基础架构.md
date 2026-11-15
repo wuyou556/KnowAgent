@@ -57,7 +57,8 @@ Agent 编排层（LangGraph）
 |---|---|---|
 | Agent 流程 | `StateGraph`、节点、条件边、循环边和子图运行 | 节点逻辑、路由规则和业务流程 |
 | State | State 合并、消息 reducer 和 Checkpoint | State 字段、字段生命周期和每轮重置 |
-| 会话上下文 | Checkpointer、`thread_id` 对应的状态恢复 | 用户权限、会话归属、标题、列表、归档和删除 |
+| Graph 会话状态 | Checkpointer、`thread_id` 对应的 State 恢复 | State 字段与生命周期 |
+| 用户可见聊天历史 | 不负责业务消息存储 | PostgreSQL Agent Session/Message 表与 ConversationService |
 | 流式运行 | 消息、更新和自定义事件流 | 主 Agent 输出过滤、SSE 协议和前端事件 |
 | 暂停恢复 | `interrupt()` 和 `Command(resume=...)` | 确认条件、权限、过期规则和副作用幂等 |
 
@@ -65,8 +66,9 @@ Agent 编排层（LangGraph）
 
 存储边界固定为：
 
-- 会话内消息和 Graph 运行状态：LangGraph Checkpointer。
-- 会话标题、用户归属、归档状态等产品数据：业务数据库。
+- 用户可见的用户消息和 AI 最终回答：PostgreSQL Agent Message 表。
+- Graph State、工具调用链和执行进度：LangGraph Checkpointer。
+- 会话 ID、标题及创建/更新时间：PostgreSQL Agent Session 表；用户归属和归档留待后续业务阶段。
 - 知识点、学习记录、掌握度和长期记忆：业务 Service 及业务数据存储。
 - 工具执行审计：业务日志或审计表。
 
@@ -173,9 +175,10 @@ Tool Executor
 注意：
 
 - Graph State 是当前执行过程中的状态。
-- LangGraph Checkpointer 负责跨请求保存会话内消息和 Graph State，并通过稳定的 `thread_id` 恢复。
-- 产品层的会话标题、归属、归档和删除由业务数据库负责，不由 Checkpointer 替代。
-- Checkpoint 中保留完整的 AI tool call 与 ToolMessage，不手动拆出第二套消息历史。
+- PostgreSQL Agent Message 表保存用户消息和 AI 最终回答，ConversationService 统一协调写入。
+- LangGraph Checkpointer 通过稳定的 `thread_id` 保存 Graph State 和完整工具调用链，不作为用户历史接口的数据源。
+- 历史接口只查询业务消息表，不执行 Graph，不返回 Checkpoint 内部状态。
+- SSE 工具状态和流式 Token 不写入聊天消息表。
 - 不把知识库正文和完整记忆文件无边界地塞进 State。
 - 暂时不设计上下文压缩、摘要和自动裁剪机制。
 
@@ -373,7 +376,7 @@ app/
 4. **工具统一执行**：普通 Tool 和 Graph Tool 走统一注册、校验和执行体系，LangGraph 不替代项目工具执行策略。
 5. **业务逻辑独立**：Graph 调度 Service，Service 不依赖 Graph。
 6. **状态彼此隔离**：主 Graph 和专项 Graph 使用独立 State。
-7. **会话边界清晰**：Checkpointer 保存会话内 Graph State，业务数据库保存产品数据和领域数据。
+7. **会话边界清晰**：Checkpointer 保存 Graph State；ConversationService 协调业务聊天消息表；业务数据库保存会话元数据和领域数据。
 8. **事件统一输出**：Agent、Tool、Graph 的执行状态通过统一事件流反馈。
 9. **渐进式扩展**：第一阶段完成通用骨架，不提前实现未讨论的业务。
 

@@ -262,7 +262,8 @@ LangGraph 负责 Agent 的通用流程运行机制，项目代码负责 KnowAgen
 |---|---|---|
 | Graph 编排 | `StateGraph`、节点、条件边、循环边、子图 | 节点逻辑、路由规则和业务流程 |
 | State 管理 | State 合并、消息 reducer、Checkpoint | State 字段、字段生命周期和每轮重置规则 |
-| 会话上下文 | Checkpointer、`thread_id` 对应的状态恢复 | 会话归属、权限、标题、列表、归档和删除 |
+| Graph 会话状态 | Checkpointer、`thread_id` 对应的 State 恢复 | State 字段与生命周期 |
+| 用户可见聊天历史 | 不负责业务消息存储 | PostgreSQL Agent Session/Message 表与 ConversationService |
 | 流式运行 | 消息流、状态更新流、自定义事件流 | 主 Agent 文本过滤、SSE 协议和前端事件格式 |
 | 暂停恢复 | `interrupt()`、`Command(resume=...)` | 确认条件、用户权限、过期规则和副作用幂等 |
 | 节点重试 | 节点级重试能力 | 哪些节点可重试以及错误分类 |
@@ -273,8 +274,9 @@ LangGraph 负责 Agent 的通用流程运行机制，项目代码负责 KnowAgen
 
 存储边界固定为：
 
-- 会话内消息和 Graph 运行状态：LangGraph Checkpointer。
-- 会话标题、用户归属、归档状态等产品数据：业务数据库。
+- 用户可见的用户消息和 AI 最终回答：PostgreSQL Agent Message 表。
+- Graph State、工具调用链和执行进度：LangGraph Checkpointer。
+- 会话 ID、标题和创建/更新时间：PostgreSQL Agent Session 表；用户归属、归档等后续扩展为业务数据。
 - 知识点、学习记录、掌握度和用户长期记忆：业务 Service 及其数据存储。
 - 工具执行审计：业务日志或审计表。
 
@@ -767,15 +769,15 @@ Agent 根据知识点特点选择：
 
 ### 11.1 对话持久化
 
-使用 LangGraph Checkpointer 保存会话内的 Graph State。
+用户可见的聊天历史保存在 PostgreSQL Agent Session/Message 表；Graph State 保存在 LangGraph Checkpointer。ConversationService 是消息持久化的唯一协调者，Graph 不直接访问聊天历史数据库。
 
 - 用户可以重新打开历史对话。
-- 调用时使用稳定的 `thread_id` 标识会话。
-- 新一轮只提交当前用户消息，由 Checkpointer 恢复已有消息和状态。
-- Checkpoint 中保留完整的 AI tool call 与对应 ToolMessage，保证后续 LLM 调用满足消息协议。
-- 产品层的会话标题、列表、归档和删除不由 Checkpointer 替代，后续由业务数据库实现。
+- Chat 执行前先持久化用户消息；Agent 正常完成后持久化完整回答，再向前端发送 `agent_completed`。
+- 历史接口只查询业务消息表，不执行 Graph、不读取或暴露 Checkpoint 内部消息。
+- Checkpointer 仍以稳定的 `thread_id=session_id` 保存 Graph State 和完整工具调用链，供 Agent 上下文延续。
+- 工具事件和流式 Token 仅通过 SSE 实时推送，不写入业务聊天消息表。
 
-不再额外实现一套手动的会话消息读取、拼接和保存机制。
+业务消息记录与 Graph 执行状态是两种不同用途的持久化，不互相替代或重复复制。
 
 ### 11.2 任务恢复
 
@@ -788,7 +790,7 @@ Agent 根据知识点特点选择：
 
 ### 11.3 上下文管理
 
-上下文裁剪、摘要、Token 预算和长期记忆注入由后续单独设计。本阶段不额外复制 Checkpoint 消息，也不引入 LangGraph Store 作为长期记忆方案。
+上下文裁剪、摘要、Token 预算和长期记忆注入由后续单独设计。本阶段不额外复制 Graph State 到业务消息表，也不引入 LangGraph Store 作为长期记忆方案。
 
 ---
 

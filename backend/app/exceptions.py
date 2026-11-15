@@ -27,6 +27,12 @@ class NotFoundError(KnowAgentError):
     code = "NOT_FOUND"
 
 
+class ConflictError(KnowAgentError):
+    """请求与已有资源状态冲突。"""
+
+    code = "CONFLICT"
+
+
 class StorageError(KnowAgentError):
     """磁盘读写失败。可能是临时的（磁盘满、权限被占）。"""
     code = "STORAGE_ERROR"

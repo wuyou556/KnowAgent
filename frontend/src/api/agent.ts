@@ -1,22 +1,50 @@
-import type { AgentEvent, HistoryResponse } from '../features/agent/types'
+import type { AgentEvent, AgentSession, HistoryResponse } from '../features/agent/types'
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+
+export class AgentApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message)
+    this.name = 'AgentApiError'
+  }
+}
 
 async function checkResponse(response: Response): Promise<void> {
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
   const message = body && typeof body === 'object' && 'message' in body && typeof body.message === 'string' ? body.message : ''
-  if (response.status === 422) throw new Error('输入内容无效，请检查后重试。')
-  throw new Error(message || `请求失败（${response.status}），请稍后重试。`)
+  if (response.status === 422) throw new AgentApiError(response.status, '输入内容无效，请检查后重试。')
+  throw new AgentApiError(response.status, message || `请求失败（${response.status}），请稍后重试。`)
+}
+
+function isSession(value: unknown): value is AgentSession {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  return typeof item.session_id === 'string' && (item.title === null || typeof item.title === 'string') && typeof item.created_at === 'string' && typeof item.updated_at === 'string'
+}
+
+export async function createAgentSession(title?: string, signal?: AbortSignal): Promise<AgentSession> {
+  const response = await fetch(`${baseUrl}/agent/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(title === undefined ? {} : { title }),
+    signal,
+  })
+  await checkResponse(response)
+  const data: unknown = await response.json()
+  if (!isSession(data)) throw new Error('会话创建响应格式无效。')
+  return data
 }
 
 export async function getAgentHistory(sessionId: string, signal?: AbortSignal): Promise<HistoryResponse> {
   const response = await fetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, { headers: { Accept: 'application/json' }, signal })
   await checkResponse(response)
   const data: unknown = await response.json()
-  if (!data || typeof data !== 'object' || !('session_id' in data) || data.session_id !== sessionId || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => item && typeof item === 'object' && 'role' in item && (item.role === 'user' || item.role === 'assistant') && 'content' in item && typeof item.content === 'string')) {
-    throw new Error('会话历史响应格式无效。')
-  }
+  if (!data || typeof data !== 'object' || !isSession(data) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => {
+    if (!item || typeof item !== 'object') return false
+    const message = item as Record<string, unknown>
+    return typeof message.message_id === 'string' && typeof message.turn_id === 'string' && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && typeof message.created_at === 'string'
+  })) throw new Error('会话历史响应格式无效。')
   return data as HistoryResponse
 }
 
@@ -42,8 +70,8 @@ function parseFrame(frame: string): AgentEvent | null {
   return { type, data } as AgentEvent
 }
 
-export async function streamAgentChat(sessionId: string, message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
-  const response = await fetch(`${baseUrl}/agent/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ session_id: sessionId, message }), signal })
+export async function streamAgentChat(sessionId: string, turnId: string, message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(`${baseUrl}/agent/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ session_id: sessionId, turn_id: turnId, message }), signal })
   await checkResponse(response)
   if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new Error('服务端未返回有效的事件流。')
   const reader = response.body.getReader()

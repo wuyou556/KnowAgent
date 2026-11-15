@@ -94,7 +94,7 @@ alembic upgrade head    # 重新应用所有迁移
 
 ## Agent PostgreSQL Checkpointer
 
-Agent 使用 PostgreSQL Checkpointer 保存会话消息和 Graph State。启动时先连接数据库、执行一次 `setup()`，再构建共享 Graph；应用关闭时撤下 Graph 并关闭连接。数据库初始化失败会阻止应用启动，不回退到内存模式。
+Agent 使用 PostgreSQL Checkpointer 保存 Graph State、工具调用链和执行进度。用户可见的聊天历史另存于 `agent_sessions` / `agent_messages` 业务表，由 ConversationService 协调；历史接口不读取 Checkpointer。应用启动时连接 Checkpointer、执行一次 `setup()`，再构建共享 Graph；关闭时释放连接。数据库初始化失败会阻止应用启动，不回退到内存模式。
 
 在 `backend/.env` 中配置（可参考 `.env.example`）：
 
@@ -113,8 +113,8 @@ AGENT_CHECKPOINT_CONNECT_TIMEOUT=5
 - Checkpointer 使用 `from_conn_string` 管理异步连接，连接参数由官方实现配置；本阶段采用单连接，不另外建立连接池。
 - Checkpoint 表由 Checkpointer 的 `setup()` 管理，不加入业务 ORM，也不由业务 Alembic 迁移管理。
 - 序列化只允许框架默认安全类型，禁用 pickle 回退。后续如需持久化自定义类型，应单独审查并明确添加允许项。
-- Agent HTTP/SSE 路由为 `POST /api/v1/agent/chat`，请求体为 `session_id` 和 `message`，响应为 `text/event-stream`。
-- 会话标题、归属、归档和删除仍是业务数据；不新增手动消息历史表或 LangGraph Store。
+- Agent 会话创建路由为 `POST /api/v1/agent/sessions`；Chat 路由为 `POST /api/v1/agent/chat`，请求体为 `session_id`、`turn_id` 和 `message`，响应为 `text/event-stream`。
+- 会话标题和时间字段位于 Agent 会话业务表；用户归属、归档和删除接口留待后续实现。不使用 LangGraph Store 作为长期记忆库。
 
 执行本课测试：
 
@@ -130,13 +130,13 @@ AGENT_CHECKPOINT_CONNECT_TIMEOUT=5
 `POST /api/v1/agent/chat` 接收：
 
 ```json
-{"session_id": "session-001", "message": "你好"}
+{"session_id": "后端创建接口返回的 UUID", "turn_id": "本次发送的 UUID", "message": "你好"}
 ```
 
-成功时返回 SSE，事件包括 `agent_started`、`message_delta`、`tool_started`、`tool_completed`、`agent_completed` 和 `agent_error`。工具事件只包含工具展示名、调用 ID 和成功状态，不包含参数或原始结果。`session_id` 和 `message` 都不能为空白字符串；`message` 最多 8000 个字符。
+先通过 `POST /api/v1/agent/sessions` 创建会话。Chat 每次新发送生成 UUID `turn_id`；同轮重试复用该值。成功时返回 SSE，事件包括 `agent_started`、`message_delta`、`tool_started`、`tool_completed`、`agent_completed` 和 `agent_error`。工具事件不包含参数或原始结果。`message` 不能为空白字符串，最多 8000 个字符。
 
 Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失败时返回 `422`。客户端断开连接时，流会关闭上游 Agent 生成器，不再伪造 `agent_completed`。
 
 前端接入的完整请求、SSE 事件、错误和会话限制说明见 [API_AGENT_CHAT.md](API_AGENT_CHAT.md)。
 
-会话历史读取接口的待实现契约见 [API_AGENT_HISTORY.md](API_AGENT_HISTORY.md)。该接口目前尚未注册，供前端预先实现调用逻辑。
+会话历史读取接口的契约见 [API_AGENT_HISTORY.md](API_AGENT_HISTORY.md)。历史消息来自 PostgreSQL Agent 消息表，不读取 Checkpointer。

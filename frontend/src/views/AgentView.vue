@@ -17,7 +17,7 @@
         <div v-if="!messages.length && !historyError && !loadingHistory" class="agent-welcome">
           <img :src="mascot" alt="" /><div><p class="agent-eyebrow">你好，我是你的学习助手</p><h1>今天想了解什么？</h1><p>从一个问题开始，一起整理思路、探索知识。</p></div>
         </div>
-        <div v-for="(message, index) in messages" :key="index" :class="['agent-message', `agent-message--${message.role}`]">
+        <div v-for="(message, index) in messages" :key="message.message_id || `${message.turn_id || 'local'}-${message.role}-${index}`" :class="['agent-message', `agent-message--${message.role}`]">
           <template v-if="message.role === 'user'"><div class="agent-user-text">{{ message.content }}</div><span class="agent-user-avatar" aria-hidden="true">我</span></template>
           <template v-else>
             <img class="agent-avatar" :src="mascot" alt="" />
@@ -28,7 +28,12 @@
               </div>
               <div v-if="message.content" class="agent-markdown" @click="copyCode" v-html="renderMarkdown(message.content)"></div>
               <p v-if="message.status === 'running' && !message.content" class="agent-thinking" role="status">正在思考…</p>
-              <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">{{ message.error || '回答未完成，请稍后重试。' }} <span>本轮可能已被服务端处理，请确认后再重新发送。</span><button type="button" @click="restoreDraft(index)">重新填写</button></div>
+              <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">
+                {{ message.error || '回答未完成，请稍后重试。' }}
+                <span>{{ ['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT'].includes(message.errorCode || '') ? '本轮用户消息已记录；重新填写并发送会作为新一轮处理。' : '网络中断后可使用原轮次重试，避免重复执行。' }}</span>
+                <button v-if="!['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT'].includes(message.errorCode || '')" type="button" :disabled="sending" @click="retryTurn(index)">重试本轮</button>
+                <button type="button" :disabled="sending" @click="restoreDraft(index)">重新填写</button>
+              </div>
             </div>
           </template>
         </div>
@@ -48,7 +53,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from '../components/common/AppIcon.vue'
-import { getAgentHistory, streamAgentChat } from '../api/agent'
+import { AgentApiError, createAgentSession, getAgentHistory, streamAgentChat } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
 import type { ChatMessage } from '../features/agent/types'
@@ -69,14 +74,18 @@ let followBottom = true
 let disposed = false
 
 function saveSession(id: string) { try { localStorage.setItem(storageKey, id) } catch { /* Session remains usable until this page is closed. */ } }
-function newSession() {
-  if (sending.value || loadingHistory.value) return
-  sessionId.value = crypto.randomUUID()
-  saveSession(sessionId.value)
-  messages.value = []
-  draft.value = ''
-  historyError.value = ''
-  followBottom = true
+async function newSession() {
+  if (sending.value) return
+  controller?.abort()
+  const current = new AbortController(); controller = current
+  loadingHistory.value = true; historyError.value = ''
+  try {
+    const session = await createAgentSession(undefined, current.signal)
+    if (disposed || current.signal.aborted) return
+    sessionId.value = session.session_id; saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) historyError.value = error instanceof Error ? error.message : '请稍后重试。'
+  } finally { if (controller === current) { controller = undefined; loadingHistory.value = false } }
 }
 async function loadHistory() {
   controller?.abort()
@@ -88,7 +97,10 @@ async function loadHistory() {
     messages.value = result.messages.map((message) => ({ ...message, status: message.role === 'assistant' ? 'complete' : undefined }))
     followBottom = true; scrollToBottom()
   } catch (error) {
-    if (!disposed && !current.signal.aborted) historyError.value = error instanceof Error ? error.message : '请稍后重试。'
+    if (!disposed && !current.signal.aborted) {
+      if (error instanceof AgentApiError && error.status === 404) { await newSession(); return }
+      historyError.value = error instanceof Error ? error.message : '请稍后重试。'
+    }
   } finally { if (controller === current) { controller = undefined; loadingHistory.value = false } }
 }
 function updateScrollPosition() { const el = scrollArea.value; if (el) followBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }
@@ -97,15 +109,28 @@ function onKeydown(event: KeyboardEvent) { if (event.key === 'Enter' && !event.s
 async function send() {
   const text = draft.value
   if (!text.trim() || text.length > 8000 || sending.value || loadingHistory.value || historyError.value) return
-  draft.value = ''; sending.value = true; followBottom = true
-  messages.value.push({ role: 'user', content: text })
-  messages.value.push({ role: 'assistant', content: '', status: 'running', tools: [] })
+  const turnId = crypto.randomUUID()
+  draft.value = ''; followBottom = true
+  messages.value.push({ role: 'user', content: text, turn_id: turnId })
+  messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })
   const answer = messages.value[messages.value.length - 1]!
+  await runTurn(answer, text, turnId)
+}
+async function runTurn(answer: ChatMessage, text: string, turnId: string) {
+  if (sending.value) return
+  answer.content = ''; answer.status = 'running'; answer.error = undefined; answer.errorCode = undefined; answer.tools = []
+  sending.value = true
   const current = new AbortController(); controller = current
   scrollToBottom()
-  try { await streamAgentChat(sessionId.value, text, (event) => { applyAgentEvent(answer, event); scrollToBottom() }, current.signal) }
-  catch (error) { if (!disposed && !current.signal.aborted) { answer.status = 'failed'; answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。' } }
+  try { await streamAgentChat(sessionId.value, turnId, text, (event) => { applyAgentEvent(answer, event); scrollToBottom() }, current.signal) }
+  catch (error) { if (!disposed && !current.signal.aborted) { answer.status = 'failed'; answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。'; answer.errorCode = error instanceof AgentApiError && error.status === 409 ? 'AGENT_TURN_CONFLICT' : undefined } }
   finally { if (controller === current) controller = undefined; if (!disposed) sending.value = false; scrollToBottom() }
+}
+async function retryTurn(index: number) {
+  const answer = messages.value[index]
+  const user = messages.value[index - 1]
+  if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return
+  await runTurn(answer, user.content, answer.turn_id)
 }
 function restoreDraft(index: number) { const previous = messages.value[index - 1]; if (previous?.role === 'user') draft.value = previous.content }
 async function copyCode(event: MouseEvent) {
@@ -118,7 +143,7 @@ async function copyCode(event: MouseEvent) {
 onMounted(() => {
   let existing: string | null = null
   try { existing = localStorage.getItem(storageKey) } catch { /* Storage may be unavailable. */ }
-  if (existing && existing.trim() && existing.length <= 255) { sessionId.value = existing; void loadHistory() } else newSession()
+  if (existing && existing.trim()) { sessionId.value = existing; void loadHistory() } else void newSession()
 })
 onBeforeUnmount(() => { disposed = true; controller?.abort() })
 </script>

@@ -11,7 +11,7 @@ from app.agent.checkpointer import open_checkpointer
 from app.agent.graph import build_graph
 from app.llm.client import create_chat_model
 from app.api.v1 import api_router
-from app.exceptions import (KnowAgentError, DuplicateError, LLMError, LLMOutputError,
+from app.exceptions import (KnowAgentError, ConflictError, DuplicateError, LLMError, LLMOutputError,
                              NotFoundError, StorageError, ValidationError)
 
 settings = get_settings()
@@ -64,6 +64,7 @@ async def health_check():
 
 # 异常处理
 _STATUS_MAP = {
+    ConflictError: 409,
     ValidationError: 400,
     DuplicateError: 409,
     NotFoundError: 404,

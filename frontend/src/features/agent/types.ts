@@ -6,7 +6,8 @@ export type AgentEvent =
   | { type: 'agent_completed'; data: { final_response: string } }
   | { type: 'agent_error'; data: { code: string; message: string } }
 
-export interface HistoryMessage { role: 'user' | 'assistant'; content: string }
-export interface HistoryResponse { session_id: string; messages: HistoryMessage[] }
+export interface AgentSession { session_id: string; title: string | null; created_at: string; updated_at: string }
+export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; created_at: string }
+export interface HistoryResponse extends AgentSession { messages: HistoryMessage[] }
 export interface ToolState { id: string; name: string; status: 'running' | 'success' | 'failed' }
-export interface ChatMessage { role: 'user' | 'assistant'; content: string; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string }
+export interface ChatMessage { role: 'user' | 'assistant'; content: string; message_id?: string; turn_id?: string; created_at?: string; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string }
