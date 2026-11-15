@@ -23,6 +23,18 @@ class SessionResponse(BaseModel):
     updated_at: datetime
 
 
+class AgentSessionListItem(SessionResponse):
+    last_message_preview: str | None
+    last_message_at: datetime | None
+
+
+class AgentSessionListResponse(BaseModel):
+    items: list[AgentSessionListItem]
+    total: int
+    page: int
+    page_size: int
+
+
 class ChatRequest(BaseModel):
     session_id: UUID
     turn_id: UUID

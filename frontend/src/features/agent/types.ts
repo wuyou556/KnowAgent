@@ -7,6 +7,8 @@ export type AgentEvent =
   | { type: 'agent_error'; data: { code: string; message: string } }
 
 export interface AgentSession { session_id: string; title: string | null; created_at: string; updated_at: string }
+export interface AgentSessionListItem extends AgentSession { last_message_preview: string | null; last_message_at: string | null }
+export interface AgentSessionListResponse { items: AgentSessionListItem[]; total: number; page: number; page_size: number }
 export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; created_at: string }
 export interface HistoryResponse extends AgentSession { messages: HistoryMessage[] }
 export interface ToolState { id: string; name: string; status: 'running' | 'success' | 'failed' }

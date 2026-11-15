@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.agent import AgentMessage, AgentSession
@@ -16,6 +16,38 @@ def create_agent_session(db: Session, title: str | None) -> AgentSession:
 
 def get_agent_session(db: Session, session_id: UUID) -> AgentSession | None:
     return db.get(AgentSession, session_id)
+
+
+def list_agent_sessions_page(db: Session, page: int, page_size: int) -> tuple[list, int]:
+    total = db.execute(select(func.count()).select_from(AgentSession)).scalar_one()
+    latest_content = (
+        select(AgentMessage.content)
+        .where(AgentMessage.session_id == AgentSession.id)
+        .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    latest_created_at = (
+        select(AgentMessage.created_at)
+        .where(AgentMessage.session_id == AgentSession.id)
+        .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(
+            AgentSession.id,
+            AgentSession.title,
+            AgentSession.created_at,
+            AgentSession.updated_at,
+            latest_content.label("last_message_content"),
+            latest_created_at.label("last_message_at"),
+        )
+        .order_by(AgentSession.updated_at.desc(), AgentSession.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    return list(db.execute(stmt).all()), total
 
 
 def list_agent_messages(db: Session, session_id: UUID) -> list[AgentMessage]:

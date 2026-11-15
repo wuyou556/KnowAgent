@@ -186,6 +186,27 @@ def test_history_is_loaded_from_business_rows_with_metadata(monkeypatch):
     assert "```py" in result.messages[1].content
 
 
+def test_session_list_maps_latest_preview_and_keeps_empty_sessions(monkeypatch):
+    now = datetime.now(timezone.utc)
+    populated = SimpleNamespace(
+        id=uuid4(), title="Recent", created_at=now, updated_at=now,
+        last_message_content="x" * 161, last_message_at=now,
+    )
+    empty = SimpleNamespace(
+        id=uuid4(), title=None, created_at=now, updated_at=now,
+        last_message_content=None, last_message_at=None,
+    )
+    monkeypatch.setattr(module, "list_agent_sessions_page", lambda db, page, page_size: ([populated, empty], 9))
+
+    result = ConversationService(_db()).list_sessions(page=2, page_size=5)
+
+    assert result.total == 9 and result.page == 2 and result.page_size == 5
+    assert result.items[0].last_message_preview == "x" * 160 + "…"
+    assert result.items[0].last_message_at == now
+    assert result.items[1].last_message_preview is None
+    assert result.items[1].last_message_at is None
+
+
 async def _collect(events):
     return [event async for event in events]
 

@@ -13,11 +13,18 @@ from app.crud.agent import (
     get_agent_session,
     get_turn_messages,
     list_agent_messages,
+    list_agent_sessions_page,
     touch_agent_session,
 )
 from app.exceptions import ConflictError, NotFoundError
 from app.models.agent import AgentMessage, AgentSession
-from app.schemas.chat import HistoryMessage, HistoryResponse, SessionResponse
+from app.schemas.chat import (
+    AgentSessionListItem,
+    AgentSessionListResponse,
+    HistoryMessage,
+    HistoryResponse,
+    SessionResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,25 @@ class ConversationService:
             self.db.rollback()
             raise
         return self._session_response(session)
+
+    def list_sessions(self, page: int, page_size: int) -> AgentSessionListResponse:
+        rows, total = list_agent_sessions_page(self.db, page, page_size)
+        return AgentSessionListResponse(
+            items=[
+                AgentSessionListItem(
+                    session_id=row.id,
+                    title=row.title,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                    last_message_preview=self._message_preview(row.last_message_content),
+                    last_message_at=row.last_message_at,
+                )
+                for row in rows
+            ],
+            total=total,
+            page=page,
+            page_size=page_size,
+        )
 
     def prepare_turn(self, session_id: UUID, turn_id: UUID, content: str) -> PreparedTurn:
         session = get_agent_session(self.db, session_id)
@@ -167,3 +193,9 @@ class ConversationService:
             content=message.content,
             created_at=message.created_at,
         )
+
+    @staticmethod
+    def _message_preview(content: str | None) -> str | None:
+        if content is None or len(content) <= 160:
+            return content
+        return f"{content[:160]}…"

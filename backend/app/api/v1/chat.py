@@ -5,7 +5,7 @@ from contextlib import aclosing
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,6 +14,7 @@ from app.database import get_db
 from app.exceptions import ConflictError, NotFoundError
 from app.schemas.chat import (
     ChatRequest,
+    AgentSessionListResponse,
     HistoryResponse,
     SessionCreateRequest,
     SessionResponse,
@@ -45,6 +46,22 @@ def create_session(
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=_error_body("AGENT_SESSION_STORE_UNAVAILABLE", "Agent 会话服务暂不可用，请稍后重试"),
+        )
+
+
+@router.get("/sessions", response_model=AgentSessionListResponse)
+def list_sessions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    service: ConversationService = Depends(get_conversation_service),
+) -> AgentSessionListResponse | JSONResponse:
+    try:
+        return service.list_sessions(page, page_size)
+    except SQLAlchemyError:
+        logger.exception("Agent session list query failed")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_body("AGENT_SESSION_STORE_UNAVAILABLE", "Agent 会话列表暂不可用，请稍后重试"),
         )
 
 

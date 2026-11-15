@@ -13,11 +13,14 @@
     <template v-else-if="name === 'chevron'"><path d="m9 5 7 7-7 7" /></template>
     <template v-else-if="name === 'spark'"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z" /></template>
     <template v-else-if="name === 'minus'"><path d="M6 12h12" /></template>
+    <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
+    <template v-else-if="name === 'more'"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none" /></template>
+    <template v-else-if="name === 'refresh'"><path d="M20 11a8 8 0 0 0-14.7-3L4 10" /><path d="M4 5v5h5M4 13a8 8 0 0 0 14.7 3L20 14" /><path d="M20 19v-5h-5" /></template>
   </svg>
 </template>
 <script setup lang="ts">
 withDefaults(defineProps<{
-  name: 'library' | 'book' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus'
+  name: 'library' | 'book' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus' | 'plus' | 'more' | 'refresh'
   size?: number
 }>(), { size: 20 })
 </script>

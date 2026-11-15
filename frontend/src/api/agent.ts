@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentSession, HistoryResponse } from '../features/agent/types'
+import type { AgentEvent, AgentSession, AgentSessionListItem, AgentSessionListResponse, HistoryResponse } from '../features/agent/types'
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 
@@ -23,6 +23,22 @@ function isSession(value: unknown): value is AgentSession {
   return typeof item.session_id === 'string' && (item.title === null || typeof item.title === 'string') && typeof item.created_at === 'string' && typeof item.updated_at === 'string'
 }
 
+function isSessionListItem(value: unknown): value is AgentSessionListItem {
+  if (!isSession(value)) return false
+  const item = value as unknown as Record<string, unknown>
+  return (item.last_message_preview === null || typeof item.last_message_preview === 'string') && (item.last_message_at === null || typeof item.last_message_at === 'string')
+}
+
+export async function getAgentSessions(page = 1, pageSize = 20, signal?: AbortSignal): Promise<AgentSessionListResponse> {
+  const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
+  const response = await fetch(`${baseUrl}/agent/sessions?${query.toString()}`, { headers: { Accept: 'application/json' }, signal })
+  await checkResponse(response)
+  const data: unknown = await response.json()
+  if (!data || typeof data !== 'object') throw new Error('会话列表响应格式无效。')
+  const body = data as Record<string, unknown>
+  if (!Array.isArray(body.items) || !body.items.every(isSessionListItem) || !Number.isInteger(body.total) || !Number.isInteger(body.page) || !Number.isInteger(body.page_size)) throw new Error('会话列表响应格式无效。')
+  return data as AgentSessionListResponse
+}
 export async function createAgentSession(title?: string, signal?: AbortSignal): Promise<AgentSession> {
   const response = await fetch(`${baseUrl}/agent/sessions`, {
     method: 'POST',

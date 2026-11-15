@@ -140,3 +140,5 @@ Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失�
 前端接入的完整请求、SSE 事件、错误和会话限制说明见 [API_AGENT_CHAT.md](API_AGENT_CHAT.md)。
 
 会话历史读取接口的契约见 [API_AGENT_HISTORY.md](API_AGENT_HISTORY.md)。历史消息来自 PostgreSQL Agent 消息表，不读取 Checkpointer。
+
+会话列表接口说明见 [API_AGENT_SESSION_LIST.md](API_AGENT_SESSION_LIST.md)。

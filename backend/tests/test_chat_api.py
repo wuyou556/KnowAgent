@@ -39,6 +39,10 @@ class FakeConversationService:
         now = datetime.now(timezone.utc)
         return HistoryResponse(session_id=session_id, title=None, created_at=now, updated_at=now, messages=[])
 
+    def list_sessions(self, page, page_size):
+        from app.schemas.chat import AgentSessionListResponse
+        return AgentSessionListResponse(items=[], total=0, page=page, page_size=page_size)
+
 
 def _app_with_graph(graph=None, service=None):
     app = FastAPI()
@@ -70,6 +74,31 @@ def test_create_session_returns_backend_generated_id():
     body = response.json()
     UUID(body["session_id"])
     assert body["title"] == "Python 学习"
+
+
+def test_list_sessions_uses_pagination_and_returns_empty_page():
+    client = TestClient(_app_with_graph())
+    response = client.get("/api/v1/agent/sessions", params={"page": 3, "page_size": 50})
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 0, "page": 3, "page_size": 50}
+
+
+def test_list_sessions_rejects_out_of_range_pagination():
+    client = TestClient(_app_with_graph())
+    for params in [{"page": 0}, {"page_size": 0}, {"page_size": 101}]:
+        assert client.get("/api/v1/agent/sessions", params=params).status_code == 422
+
+
+def test_list_sessions_maps_database_failure_to_service_unavailable():
+    from sqlalchemy.exc import OperationalError
+
+    class BrokenService(FakeConversationService):
+        def list_sessions(self, page, page_size):
+            raise OperationalError("SELECT", {}, RuntimeError("db down"))
+
+    response = TestClient(_app_with_graph(service=BrokenService())).get("/api/v1/agent/sessions")
+    assert response.status_code == 503
+    assert response.json()["error_code"] == "AGENT_SESSION_STORE_UNAVAILABLE"
 
 
 def test_chat_returns_sse_events_for_post_request():
