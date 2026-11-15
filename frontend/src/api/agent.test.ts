@@ -36,11 +36,18 @@ describe('agent API', () => {
   })
   it('loads empty history using encoded id and preserves errors', async () => {
     const session = { session_id: 'a/b', title: null, created_at: '2026-11-15T00:00:00Z', updated_at: '2026-11-15T00:00:00Z' }
-    const history = { ...session, messages: [{ message_id: 'm1', turn_id: 't1', role: 'user', content: '问题', created_at: '2026-11-15T00:00:00Z' }] }
+    const history = { ...session, has_more: false, next_cursor: null, messages: [{ message_id: 'm1', turn_id: 't1', role: 'user', content: '问题', created_at: '2026-11-15T00:00:00Z' }] }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(history))).mockResolvedValueOnce(new Response('{}', { status: 404 })))
     expect(await getAgentHistory('a/b')).toEqual(history)
     expect(vi.mocked(fetch).mock.calls[0]?.[0]).toContain('a%2Fb')
     await expect(getAgentHistory('a/b')).rejects.toThrow('404')
+  })
+  it('requests older history with the supplied cursor and validates pagination', async () => {
+    const session = { session_id: 's1', title: null, created_at: '2026-11-15T00:00:00Z', updated_at: '2026-11-15T00:00:00Z' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ...session, messages: [], has_more: true, next_cursor: 'older' }))).mockResolvedValueOnce(new Response(JSON.stringify({ ...session, messages: [], has_more: true, next_cursor: null }))))
+    expect((await getAgentHistory('s1', undefined, 'before/id')).next_cursor).toBe('older')
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toContain('limit=30&before_id=before%2Fid')
+    await expect(getAgentHistory('s1')).rejects.toThrow('格式无效')
   })
   it('creates a session through the backend', async () => {
     const session = { session_id: 's1', title: null, created_at: '2026-11-15T00:00:00Z', updated_at: '2026-11-15T00:00:00Z' }

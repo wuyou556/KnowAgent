@@ -177,7 +177,7 @@ def test_history_is_loaded_from_business_rows_with_metadata(monkeypatch):
         _message(session_id, turn_id, "assistant", "完整 Markdown\n```py\nprint(1)\n```"),
     ]
     monkeypatch.setattr(module, "get_agent_session", lambda *args: session)
-    monkeypatch.setattr(module, "list_agent_messages", lambda *args: rows)
+    monkeypatch.setattr(module, "list_agent_messages", lambda *args: {"items": rows, "has_more": False, "next_cursor": None})
     result = ConversationService(_db()).get_history(session_id)
     assert result.session_id == session_id
     assert [item.role for item in result.messages] == ["user", "assistant"]

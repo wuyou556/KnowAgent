@@ -37,6 +37,9 @@
 
     <main ref="scrollArea" class="agent-scroll" aria-label="对话内容" @scroll="updateScrollPosition">
       <div class="agent-content">
+        <div v-if="loadingOlder" class="agent-notice" role="status">正在加载更早的消息…</div>
+        <div v-else-if="olderError" class="agent-notice agent-notice--error" role="alert">{{ olderError }} <button type="button" @click="loadOlder">重试</button></div>
+        <div v-else-if="hasMore" class="agent-notice"><button type="button" @click="loadOlder">加载更早的消息</button></div>
         <div v-if="loadingHistory" class="agent-notice" role="status">正在加载会话历史…</div>
         <div v-else-if="historyError" class="agent-notice agent-notice--error" role="alert">
           <strong>会话历史暂时无法加载</strong><p>{{ historyError }}</p>
@@ -99,6 +102,10 @@ const draft = ref('')
 const sending = ref(false)
 const loadingHistory = ref(false)
 const historyError = ref('')
+const olderError = ref('')
+const loadingOlder = ref(false)
+const hasMore = ref(false)
+const nextCursor = ref<string | null>(null)
 const sessionsLoading = ref(false)
 const sessionsError = ref('')
 const sessionPanelOpen = ref(false)
@@ -108,6 +115,7 @@ const sessionControls = ref<HTMLElement | null>(null)
 const sessionTotal = computed(() => sessionsTotal.value || sessions.value.length)
 const currentSession = computed(() => sessions.value.find((session) => session.session_id === sessionId.value))
 let historyController: AbortController | undefined
+let olderController: AbortController | undefined
 let sessionsController: AbortController | undefined
 let chatController: AbortController | undefined
 let followBottom = true
@@ -141,13 +149,13 @@ async function toggleSessionPanel() {
 async function newSession() {
   if (sending.value || loadingHistory.value) return
   moreOpen.value = false; sessionPanelOpen.value = false
-  historyController?.abort()
+  historyController?.abort(); olderController?.abort()
   const current = new AbortController(); historyController = current
   loadingHistory.value = true; historyError.value = ''
   try {
     const session = await createAgentSession(undefined, current.signal)
     if (disposed || current.signal.aborted) return
-    sessionId.value = session.session_id; saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true
+    sessionId.value = session.session_id; saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true; hasMore.value = false; nextCursor.value = null; olderError.value = ''
     sessions.value = [{ ...session, last_message_preview: null, last_message_at: null }, ...sessions.value.filter((item) => item.session_id !== session.session_id)]
     sessionsTotal.value = Math.max(sessionsTotal.value, sessions.value.length)
     void loadSessions()
@@ -160,19 +168,49 @@ async function selectSession(session: AgentSessionListItem) {
   sessionPanelOpen.value = false; moreOpen.value = false; sessionId.value = session.session_id; saveSession(session.session_id); messages.value = []; await loadHistory()
 }
 async function loadHistory() {
-  historyController?.abort()
+  historyController?.abort(); olderController?.abort()
+  hasMore.value = false; nextCursor.value = null; olderError.value = ''; loadingOlder.value = false
   const current = new AbortController(); historyController = current
   loadingHistory.value = true; historyError.value = ''
   try {
     const result = await getAgentHistory(sessionId.value, current.signal)
     if (disposed || current.signal.aborted) return
     messages.value = result.messages.map((message) => ({ ...message, status: message.role === 'assistant' ? 'complete' : undefined }))
-    followBottom = true; scrollToBottom()
+    hasMore.value = result.has_more; nextCursor.value = result.next_cursor
+    followBottom = true; await nextTick(); scrollToBottom()
   } catch (error) {
     if (!disposed && !current.signal.aborted) historyError.value = error instanceof Error ? error.message : '请稍后重试。'
   } finally { if (historyController === current) { historyController = undefined; loadingHistory.value = false } }
 }
-function updateScrollPosition() { const el = scrollArea.value; if (el) followBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }
+async function loadOlder() {
+  if (loadingOlder.value || loadingHistory.value || !hasMore.value || !nextCursor.value) return
+  const activeSession = sessionId.value
+  const cursor = nextCursor.value
+  const current = new AbortController(); olderController = current
+  loadingOlder.value = true; olderError.value = ''
+  try {
+    const result = await getAgentHistory(activeSession, current.signal, cursor)
+    if (disposed || current.signal.aborted || activeSession !== sessionId.value) return
+    const el = scrollArea.value
+    const oldHeight = el?.scrollHeight ?? 0
+    const oldTop = el?.scrollTop ?? 0
+    const existing = new Set(messages.value.map((message) => message.message_id).filter(Boolean))
+    const older = result.messages.filter((message) => !existing.has(message.message_id)).map((message) => ({ ...message, status: message.role === 'assistant' ? 'complete' as const : undefined }))
+    messages.value = [...older, ...messages.value]
+    hasMore.value = result.has_more; nextCursor.value = result.next_cursor
+    loadingOlder.value = false
+    await nextTick()
+    if (el && !current.signal.aborted && activeSession === sessionId.value) el.scrollTop = oldTop + el.scrollHeight - oldHeight
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) olderError.value = error instanceof Error ? error.message : '历史消息加载失败，请重试。'
+  } finally { if (olderController === current) { olderController = undefined; loadingOlder.value = false } }
+}
+function updateScrollPosition() {
+  const el = scrollArea.value
+  if (!el) return
+  followBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100
+  if (el.scrollTop < 200 && !olderError.value && !followBottom) void loadOlder()
+}
 function scrollToBottom() { if (followBottom) void nextTick(() => { const el = scrollArea.value; if (el && followBottom) el.scrollTop = el.scrollHeight }) }
 function onKeydown(event: KeyboardEvent) { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void send() } }
 async function send() {
@@ -203,7 +241,7 @@ onMounted(() => {
   try { existing = localStorage.getItem(storageKey) } catch { /* Storage may be unavailable. */ }
   if (existing && existing.trim()) { sessionId.value = existing; void loadHistory() } else void newSession()
 })
-onBeforeUnmount(() => { disposed = true; historyController?.abort(); sessionsController?.abort(); chatController?.abort(); document.removeEventListener('click', handleDocumentClick); document.removeEventListener('keydown', handleDocumentKeydown) })
+onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderController?.abort(); sessionsController?.abort(); chatController?.abort(); document.removeEventListener('click', handleDocumentClick); document.removeEventListener('keydown', handleDocumentKeydown) })
 </script>
 
 <style scoped>
@@ -211,6 +249,6 @@ onBeforeUnmount(() => { disposed = true; historyController?.abort(); sessionsCon
 .agent-grain { position:absolute; inset:0; z-index:-1; opacity:.04; pointer-events:none; }.agent-corners { position:absolute; z-index:-1; right:0; bottom:0; width:min(600px,60vw); opacity:.6; pointer-events:none; }
 .agent-header { position:relative; z-index:5; flex:none; height:72px; display:flex; align-items:center; gap:24px; padding:0 clamp(20px,4vw,48px); border-bottom:1px solid var(--ka-border); background:rgba(255,252,246,.76); }.agent-brand { display:flex; align-items:center; gap:9px; font-size:22px; letter-spacing:-.03em; }.agent-brand svg { color:var(--ka-primary); }.agent-divider { height:26px; width:1px; background:var(--ka-border); }.agent-header__title { font-weight:700; font-size:17px; }.agent-header__actions { position:relative; display:flex; align-items:center; gap:8px; margin-left:auto; }.agent-session-trigger,.agent-icon-button { display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--ka-border); color:var(--ka-text); background:var(--ka-surface); }.agent-session-trigger { max-width:220px; gap:8px; padding:9px 12px; border-radius:999px; font-size:13px; }.agent-session-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.agent-session-trigger svg:first-child { color:var(--ka-primary); }.agent-chevron { transform:rotate(90deg); color:var(--ka-text-muted); }.agent-icon-button { width:40px; height:40px; border-radius:50%; }.agent-icon-button:hover,.agent-session-trigger:hover { border-color:rgba(243,154,40,.42); background:var(--ka-primary-soft); }.agent-more-menu { position:absolute; z-index:8; top:48px; right:0; width:170px; padding:7px; border:1px solid rgba(190,145,93,.18); border-radius:14px; background:var(--ka-surface-solid); box-shadow:0 12px 36px rgba(115,75,35,.1); }.agent-more-menu button { display:flex; width:100%; align-items:center; gap:8px; padding:10px; border:0; border-radius:9px; color:var(--ka-text); background:transparent; text-align:left; }.agent-more-menu button:hover { background:var(--ka-primary-soft); }.agent-more-menu button:disabled { opacity:.55; cursor:not-allowed; }
 .agent-session-panel { position:absolute; z-index:7; top:52px; right:48px; display:flex; width:min(456px,calc(100vw - 32px)); max-height:590px; flex-direction:column; gap:12px; padding:15px; overflow:hidden; border:1px solid rgba(190,145,93,.18); border-radius:20px; background:var(--ka-surface-solid); box-shadow:0 12px 36px rgba(115,75,35,.1); }.agent-session-panel__header { display:flex; align-items:center; justify-content:space-between; }.agent-session-panel__header strong,.agent-session-panel__header span { display:block; }.agent-session-panel__header strong { font-size:17px; }.agent-session-panel__header span { margin-top:3px; color:var(--ka-text-muted); font-size:12px; }.agent-session-search { display:flex; height:44px; align-items:center; gap:9px; padding:0 12px; border:1px solid var(--ka-border); border-radius:12px; color:var(--ka-text-muted); background:var(--ka-surface-muted); }.agent-session-search input { width:100%; min-width:0; border:0; outline:0; background:transparent; color:var(--ka-text-muted); }.agent-session-search span { flex:none; color:var(--ka-text-muted); font-size:11px; white-space:nowrap; }.agent-session-panel__error { margin:0; color:#a34f40; font-size:12px; }.agent-session-panel__error button { padding:0; border:0; color:var(--ka-primary-hover); background:transparent; text-decoration:underline; }.agent-session-panel__state { padding:24px 12px; color:var(--ka-text-secondary); font-size:13px; text-align:center; }.agent-session-list { display:grid; gap:6px; overflow:auto; }.agent-session-item { display:flex; min-height:74px; align-items:center; gap:10px; padding:10px; border:1px solid transparent; border-radius:13px; color:var(--ka-text); background:transparent; text-align:left; }.agent-session-item:hover { background:var(--ka-page-highlight); }.agent-session-item.is-current { border-color:rgba(243,154,40,.22); background:var(--ka-primary-soft); }.agent-session-item__icon { display:grid; width:34px; height:34px; flex:none; place-items:center; border-radius:10px; color:var(--ka-primary); background:rgba(255,255,255,.58); }.agent-session-item__body { min-width:0; flex:1; }.agent-session-item__body strong,.agent-session-item__body span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.agent-session-item__body strong { font-size:14px; }.agent-session-item__body span { margin-top:5px; color:var(--ka-text-secondary); font-size:12px; }.agent-session-item__meta { display:flex; flex:none; align-items:center; gap:6px; color:var(--ka-text-muted); font-size:11px; }.agent-session-item__meta svg { color:var(--ka-primary-hover); }.agent-session-panel__new { display:flex; height:42px; align-items:center; justify-content:center; gap:7px; border:1px dashed rgba(243,154,40,.42); border-radius:12px; color:var(--ka-primary-hover); background:transparent; font-weight:700; }.agent-session-panel__new:hover { background:var(--ka-primary-soft); }
-.agent-scroll { min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; }.agent-content { width:min(100% - 48px,1120px); margin:auto; padding:42px 0 28px; }.agent-welcome { display:flex; align-items:center; justify-content:center; gap:24px; min-height:42vh; }.agent-welcome img { width:140px; }.agent-welcome h1 { margin:0 0 12px; font-size:32px; }.agent-welcome p { color:var(--ka-text-secondary); }.agent-eyebrow { color:var(--ka-primary-hover)!important; font-weight:700; }.agent-message { margin-bottom:36px; }.agent-message--user { display:flex; justify-content:flex-end; align-items:flex-start; gap:12px; }.agent-user-text { max-width:70%; padding:14px 22px; border-radius:24px; background:#fce4c4; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }.agent-user-avatar { display:grid; width:38px; height:38px; flex:none; place-items:center; border-radius:50%; color:#a46d37; background:#f5dfc3; font-size:13px; font-weight:700; }.agent-message--assistant { display:flex; gap:24px; align-items:flex-start; }.agent-avatar { width:76px; height:76px; flex:none; object-fit:contain; }.agent-answer { min-width:0; flex:1; max-width:960px; padding-top:10px; }.agent-answer__label { font-weight:700; margin-bottom:16px; }.agent-answer__label span { margin-left:6px; color:var(--ka-text-muted); font-size:12px; font-weight:400; }.agent-thinking { color:var(--ka-text-secondary); }.agent-tools { margin-bottom:18px; padding:4px 18px; border:1px solid var(--ka-border); border-left:3px solid var(--ka-primary); border-radius:16px; background:rgba(255,252,246,.72); }.agent-tool { display:flex; align-items:center; gap:12px; padding:12px 0; }.agent-tool + .agent-tool { border-top:1px solid var(--ka-border); }.agent-tool__icon { color:var(--ka-primary); }.agent-tool__state { margin-left:auto; font-size:12px; color:#a56a2c; }.agent-tool__state--success { color:#548460; }.agent-tool__state--failed { color:#b35245; }.agent-notice { padding:18px; border-radius:16px; background:var(--ka-surface); color:var(--ka-text-secondary); }.agent-notice--error { color:#a34f40; }.agent-notice p { margin:8px 0; }.agent-notice button,.agent-answer__error button { margin-right:14px; padding:0; border:0; color:var(--ka-primary-hover); background:none; text-decoration:underline; }.agent-answer__error { margin-top:15px; color:#a34f40; font-size:13px; }.agent-answer__error span { display:block; margin:6px 0; color:var(--ka-text-secondary); }.agent-composer-wrap { flex:none; width:min(100% - 48px,1120px); margin:0 auto; padding:12px 0 14px; }.agent-composer { padding:15px 18px 10px; border:1px solid var(--ka-border); border-radius:24px; background:rgba(255,252,246,.96); box-shadow:0 10px 35px var(--ka-shadow); }.agent-composer:focus-within { border-color:var(--ka-primary); }.agent-composer textarea { display:block; width:100%; max-height:160px; min-height:46px; resize:vertical; border:0; outline:0; color:var(--ka-text); background:transparent; line-height:1.6; }.agent-composer textarea::placeholder { color:var(--ka-text-muted); }.agent-composer__footer { display:flex; justify-content:space-between; align-items:center; color:var(--ka-text-muted); font-size:12px; }.agent-composer__footer button { width:40px; height:40px; border:0; border-radius:50%; color:white; background:var(--ka-primary); font-size:25px; }.agent-composer__footer button:disabled { opacity:.45; cursor:not-allowed; }.agent-composer-wrap > p { margin:8px 0 0; text-align:center; color:var(--ka-text-muted); font-size:11px; }.agent-markdown { color:var(--ka-text); line-height:1.8; overflow-wrap:anywhere; }.agent-markdown :deep(h1),.agent-markdown :deep(h2),.agent-markdown :deep(h3) { line-height:1.4; margin:22px 0 12px; }.agent-markdown :deep(h1) { font-size:24px; }.agent-markdown :deep(h2) { font-size:20px; }.agent-markdown :deep(h3) { font-size:18px; }.agent-markdown :deep(a) { color:var(--ka-primary-hover); text-decoration:underline; }.agent-markdown :deep(pre) { margin:0; padding:16px; overflow-x:auto; background:#f7ebdd; border-radius:0 0 14px 14px; line-height:1.7; }.agent-markdown :deep(code) { font-family:Consolas,monospace; }.agent-markdown :deep(.agent-code-head) { display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding:8px 14px; border-radius:14px 14px 0 0; background:#f2dfc9; color:var(--ka-text-secondary); font-size:12px; }.agent-markdown :deep(.agent-code-copy) { border:0; color:var(--ka-primary-hover); background:transparent; }.agent-markdown :deep(.hljs-keyword),.agent-markdown :deep(.hljs-selector-tag) { color:#a45836; }.agent-markdown :deep(.hljs-string) { color:#64805a; }.agent-markdown :deep(.hljs-number),.agent-markdown :deep(.hljs-literal) { color:#ad7838; }.agent-markdown :deep(.hljs-comment) { color:#9a8b78; }
+.agent-scroll { overflow-anchor:none; min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; }.agent-content { width:min(100% - 48px,1120px); margin:auto; padding:42px 0 28px; }.agent-welcome { display:flex; align-items:center; justify-content:center; gap:24px; min-height:42vh; }.agent-welcome img { width:140px; }.agent-welcome h1 { margin:0 0 12px; font-size:32px; }.agent-welcome p { color:var(--ka-text-secondary); }.agent-eyebrow { color:var(--ka-primary-hover)!important; font-weight:700; }.agent-message { margin-bottom:36px; }.agent-message--user { display:flex; justify-content:flex-end; align-items:flex-start; gap:12px; }.agent-user-text { max-width:70%; padding:14px 22px; border-radius:24px; background:#fce4c4; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }.agent-user-avatar { display:grid; width:38px; height:38px; flex:none; place-items:center; border-radius:50%; color:#a46d37; background:#f5dfc3; font-size:13px; font-weight:700; }.agent-message--assistant { display:flex; gap:24px; align-items:flex-start; }.agent-avatar { width:76px; height:76px; flex:none; object-fit:contain; }.agent-answer { min-width:0; flex:1; max-width:960px; padding-top:10px; }.agent-answer__label { font-weight:700; margin-bottom:16px; }.agent-answer__label span { margin-left:6px; color:var(--ka-text-muted); font-size:12px; font-weight:400; }.agent-thinking { color:var(--ka-text-secondary); }.agent-tools { margin-bottom:18px; padding:4px 18px; border:1px solid var(--ka-border); border-left:3px solid var(--ka-primary); border-radius:16px; background:rgba(255,252,246,.72); }.agent-tool { display:flex; align-items:center; gap:12px; padding:12px 0; }.agent-tool + .agent-tool { border-top:1px solid var(--ka-border); }.agent-tool__icon { color:var(--ka-primary); }.agent-tool__state { margin-left:auto; font-size:12px; color:#a56a2c; }.agent-tool__state--success { color:#548460; }.agent-tool__state--failed { color:#b35245; }.agent-notice { padding:18px; border-radius:16px; background:var(--ka-surface); color:var(--ka-text-secondary); }.agent-notice--error { color:#a34f40; }.agent-notice p { margin:8px 0; }.agent-notice button,.agent-answer__error button { margin-right:14px; padding:0; border:0; color:var(--ka-primary-hover); background:none; text-decoration:underline; }.agent-answer__error { margin-top:15px; color:#a34f40; font-size:13px; }.agent-answer__error span { display:block; margin:6px 0; color:var(--ka-text-secondary); }.agent-composer-wrap { flex:none; width:min(100% - 48px,1120px); margin:0 auto; padding:12px 0 14px; }.agent-composer { padding:15px 18px 10px; border:1px solid var(--ka-border); border-radius:24px; background:rgba(255,252,246,.96); box-shadow:0 10px 35px var(--ka-shadow); }.agent-composer:focus-within { border-color:var(--ka-primary); }.agent-composer textarea { display:block; width:100%; max-height:160px; min-height:46px; resize:vertical; border:0; outline:0; color:var(--ka-text); background:transparent; line-height:1.6; }.agent-composer textarea::placeholder { color:var(--ka-text-muted); }.agent-composer__footer { display:flex; justify-content:space-between; align-items:center; color:var(--ka-text-muted); font-size:12px; }.agent-composer__footer button { width:40px; height:40px; border:0; border-radius:50%; color:white; background:var(--ka-primary); font-size:25px; }.agent-composer__footer button:disabled { opacity:.45; cursor:not-allowed; }.agent-composer-wrap > p { margin:8px 0 0; text-align:center; color:var(--ka-text-muted); font-size:11px; }.agent-markdown { color:var(--ka-text); line-height:1.8; overflow-wrap:anywhere; }.agent-markdown :deep(h1),.agent-markdown :deep(h2),.agent-markdown :deep(h3) { line-height:1.4; margin:22px 0 12px; }.agent-markdown :deep(h1) { font-size:24px; }.agent-markdown :deep(h2) { font-size:20px; }.agent-markdown :deep(h3) { font-size:18px; }.agent-markdown :deep(a) { color:var(--ka-primary-hover); text-decoration:underline; }.agent-markdown :deep(pre) { margin:0; padding:16px; overflow-x:auto; background:#f7ebdd; border-radius:0 0 14px 14px; line-height:1.7; }.agent-markdown :deep(code) { font-family:Consolas,monospace; }.agent-markdown :deep(.agent-code-head) { display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding:8px 14px; border-radius:14px 14px 0 0; background:#f2dfc9; color:var(--ka-text-secondary); font-size:12px; }.agent-markdown :deep(.agent-code-copy) { border:0; color:var(--ka-primary-hover); background:transparent; }.agent-markdown :deep(.hljs-keyword),.agent-markdown :deep(.hljs-selector-tag) { color:#a45836; }.agent-markdown :deep(.hljs-string) { color:#64805a; }.agent-markdown :deep(.hljs-number),.agent-markdown :deep(.hljs-literal) { color:#ad7838; }.agent-markdown :deep(.hljs-comment) { color:#9a8b78; }
 @media (max-width:767px) { .agent-header { height:64px; gap:12px; padding:0 16px; }.agent-brand { font-size:18px; }.agent-header__title { font-size:14px; }.agent-session-trigger { max-width:150px; padding:7px 9px; font-size:12px; }.agent-session-trigger svg:first-child { display:none; }.agent-icon-button { width:36px; height:36px; }.agent-content { width:calc(100% - 32px); padding-top:24px; }.agent-message--assistant { gap:12px; }.agent-avatar { width:48px; height:48px; }.agent-user-text { max-width:85%; }.agent-welcome { flex-direction:column; text-align:center; gap:4px; }.agent-welcome img { width:110px; }.agent-welcome h1 { font-size:26px; }.agent-composer-wrap { width:calc(100% - 24px); padding-bottom:8px; }.agent-composer { border-radius:20px; }.agent-tool { font-size:14px; }.agent-session-panel { position:fixed; top:68px; right:12px; left:12px; width:auto; max-height:min(590px,calc(100dvh - 86px)); }.agent-session-panel__new { margin-top:auto; } }
 </style>

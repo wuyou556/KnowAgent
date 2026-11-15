@@ -59,6 +59,8 @@ class HistoryMessage(BaseModel):
 class HistoryResponse(BaseModel):
     session_id: UUID
     title: str | None
+    has_more: bool
+    next_cursor: UUID | None
     created_at: datetime
     updated_at: datetime
     messages: list[HistoryMessage]

@@ -33,11 +33,11 @@ class FakeConversationService:
         now = datetime.now(timezone.utc)
         return SessionResponse(session_id=uuid4(), title=title, created_at=now, updated_at=now)
 
-    def get_history(self, session_id):
+    def get_history(self, session_id, limit=30, before_id=None):
         if self.history is not None:
             return self.history
         now = datetime.now(timezone.utc)
-        return HistoryResponse(session_id=session_id, title=None, created_at=now, updated_at=now, messages=[])
+        return HistoryResponse(session_id=session_id, title=None, created_at=now, updated_at=now, messages=[], has_more=False, next_cursor=None)
 
     def list_sessions(self, page, page_size):
         from app.schemas.chat import AgentSessionListResponse
@@ -169,7 +169,7 @@ def test_chat_does_not_leak_tool_arguments_or_raw_results():
 def test_history_reads_service_result_without_graph_execution():
     session_id = uuid4()
     now = datetime.now(timezone.utc)
-    history = HistoryResponse(session_id=session_id, title="标题", created_at=now, updated_at=now, messages=[])
+    history = HistoryResponse(session_id=session_id, title="标题", created_at=now, updated_at=now, messages=[], has_more=False, next_cursor=None)
     response = TestClient(_app_with_graph(service=FakeConversationService(history))).get(f"/api/v1/agent/sessions/{session_id}/messages")
     assert response.status_code == 200
     assert response.json()["title"] == "标题"
@@ -178,7 +178,7 @@ def test_history_reads_service_result_without_graph_execution():
 
 def test_history_returns_404_for_missing_session():
     class MissingHistory(FakeConversationService):
-        def get_history(self, session_id):
+        def get_history(self, session_id, limit=30, before_id=None):
             raise NotFoundError("session missing")
 
     response = TestClient(_app_with_graph(service=MissingHistory())).get(f"/api/v1/agent/sessions/{uuid4()}/messages")
@@ -212,3 +212,31 @@ def test_unknown_custom_events_are_not_forwarded(monkeypatch):
     response = TestClient(_app_with_graph(object())).post("/api/v1/agent/chat", json=_payload(message="hi"))
     assert "secret" not in response.text
     assert _sse_records(response) == [("tool_started", {"tool": "工具", "call_id": "c1"}), ("agent_completed", {"final_response": "done"})]
+
+
+def test_history_validates_limit_and_forwards_cursor():
+    class RecordingHistory(FakeConversationService):
+        def get_history(self, session_id, limit=30, before_id=None):
+            self.args = (session_id, limit, before_id)
+            return super().get_history(session_id, limit, before_id)
+
+    session_id, cursor = uuid4(), uuid4()
+    service = RecordingHistory()
+    client = TestClient(_app_with_graph(service=service))
+    assert client.get(f"/api/v1/agent/sessions/{session_id}/messages", params={"limit": 30, "before_id": str(cursor)}).status_code == 200
+    assert service.args == (session_id, 30, cursor)
+    assert client.get(f"/api/v1/agent/sessions/{session_id}/messages?limit=0").status_code == 422
+    assert client.get(f"/api/v1/agent/sessions/{session_id}/messages?limit=101").status_code == 422
+
+
+def test_history_invalid_cursor_is_client_error():
+    from app.crud.agent import InvalidHistoryCursor
+
+    class InvalidCursor(FakeConversationService):
+        def get_history(self, session_id, limit=30, before_id=None):
+            raise InvalidHistoryCursor()
+
+    client = TestClient(_app_with_graph(service=InvalidCursor()))
+    response = client.get(f"/api/v1/agent/sessions/{uuid4()}/messages", params={"before_id": str(uuid4())})
+    assert response.status_code == 400
+    assert response.json()['error_code'] == 'AGENT_HISTORY_INVALID_CURSOR'

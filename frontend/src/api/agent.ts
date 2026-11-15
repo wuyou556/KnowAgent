@@ -52,11 +52,13 @@ export async function createAgentSession(title?: string, signal?: AbortSignal): 
   return data
 }
 
-export async function getAgentHistory(sessionId: string, signal?: AbortSignal): Promise<HistoryResponse> {
-  const response = await fetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, { headers: { Accept: 'application/json' }, signal })
+export async function getAgentHistory(sessionId: string, signal?: AbortSignal, beforeId?: string): Promise<HistoryResponse> {
+  const query = new URLSearchParams({ limit: '30' })
+  if (beforeId) query.set('before_id', beforeId)
+  const response = await fetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages?${query}`, { headers: { Accept: 'application/json' }, signal })
   await checkResponse(response)
   const data: unknown = await response.json()
-  if (!data || typeof data !== 'object' || !isSession(data) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => {
+  if (!data || typeof data !== 'object' || !isSession(data) || data.session_id !== sessionId || !('has_more' in data) || typeof data.has_more !== 'boolean' || !('next_cursor' in data) || (data.has_more ? typeof data.next_cursor !== 'string' || !data.next_cursor : data.next_cursor !== null) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => {
     if (!item || typeof item !== 'object') return false
     const message = item as Record<string, unknown>
     return typeof message.message_id === 'string' && typeof message.turn_id === 'string' && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && typeof message.created_at === 'string'

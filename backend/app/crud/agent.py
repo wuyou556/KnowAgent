@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.agent import AgentMessage, AgentSession
@@ -50,13 +50,57 @@ def list_agent_sessions_page(db: Session, page: int, page_size: int) -> tuple[li
     return list(db.execute(stmt).all()), total
 
 
-def list_agent_messages(db: Session, session_id: UUID) -> list[AgentMessage]:
+class InvalidHistoryCursor(ValueError):
+    """The cursor does not belong to the requested session."""
+
+
+def list_agent_messages(db: Session, session_id: UUID, limit: int, before_id: UUID | None) -> dict:
+    # 过滤条件
+    conditions = [
+        AgentMessage.session_id == session_id
+    ]
+    # 定位游标消息
+    if before_id is not None:
+        cursor = db.execute(
+            select(
+                AgentMessage.created_at,
+                AgentMessage.id
+            )
+            .where(
+                AgentMessage.id == before_id,
+                AgentMessage.session_id == session_id
+            )
+        ).first()
+
+        if cursor is None:
+            raise InvalidHistoryCursor("游标消息不存在或不属于当前会话")
+
+        conditions.append(
+            or_(
+                AgentMessage.created_at < cursor.created_at,
+                and_(
+                    AgentMessage.created_at == cursor.created_at,
+                    AgentMessage.id < cursor.id
+                )
+            )
+        )
+
     stmt = (
         select(AgentMessage)
-        .where(AgentMessage.session_id == session_id)
-        .order_by(AgentMessage.created_at.asc(), AgentMessage.id.asc())
+        .where(*conditions)
+        .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+        .limit(limit+1)
     )
-    return list(db.execute(stmt).scalars().all())
+    messages = list(db.execute(stmt).scalars().all())
+
+    has_more = len(messages) > limit
+    messages = messages[:limit]
+    messages.reverse()
+    return {
+        "items": messages,
+        "has_more": has_more,
+        "next_cursor": messages[0].id if has_more and messages else None,
+    }
 
 
 def get_turn_messages(db: Session, session_id: UUID, turn_id: UUID) -> list[AgentMessage]:

@@ -160,18 +160,21 @@ class ConversationService:
 
             yield event
 
-    def get_history(self, session_id: UUID) -> HistoryResponse:
+    def get_history(self, session_id: UUID, limit: int = 30, before_id: UUID | None = None) -> HistoryResponse:
         session = get_agent_session(self.db, session_id)
         if session is None:
             raise NotFoundError("Agent 会话不存在")
+        message_block = list_agent_messages(self.db, session_id, limit, before_id)
         return HistoryResponse(
             session_id=session.id,
             title=session.title,
+            has_more=message_block.get("has_more", False),
+            next_cursor=message_block.get("next_cursor", None),
             created_at=session.created_at,
             updated_at=session.updated_at,
             messages=[
                 self._history_message(item)
-                for item in list_agent_messages(self.db, session_id)
+                for item in message_block.get("items", [])
             ],
         )
 

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
 from app.exceptions import ConflictError, NotFoundError
 from app.schemas.chat import (
@@ -68,14 +69,21 @@ def list_sessions(
 @router.get("/sessions/{session_id}/messages", response_model=HistoryResponse)
 def get_history(
     session_id: UUID,
+    limit: int = Query(default=30, ge=1, le=100),
+    before_id: UUID | None = None,
     service: ConversationService = Depends(get_conversation_service),
 ) -> HistoryResponse | JSONResponse:
     try:
-        return service.get_history(session_id)
+        return service.get_history(session_id, limit, before_id)
     except NotFoundError:
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content=_error_body("AGENT_SESSION_NOT_FOUND", "Agent 会话不存在"),
+        )
+    except InvalidHistoryCursor:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=_error_body("AGENT_HISTORY_INVALID_CURSOR", "历史消息游标无效，请刷新会话后重试"),
         )
     except SQLAlchemyError:
         logger.exception("Agent history database query failed: session_id=%s", session_id)
