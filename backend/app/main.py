@@ -8,8 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.agent.checkpointer import open_checkpointer
-from app.agent.graph import build_graph
-from app.llm.client import create_chat_model
+from app.bootstrap.agent import build_agent_runtime
 from app.api.v1 import api_router
 from app.exceptions import (KnowAgentError, ConflictError, DuplicateError, LLMError, LLMOutputError,
                              NotFoundError, StorageError, ValidationError)
@@ -21,7 +20,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with open_checkpointer(settings) as checkpointer:
-        graph = build_graph(create_chat_model(), checkpointer=checkpointer)
+        graph = build_agent_runtime(checkpointer)
         app.state.agent_checkpointer = checkpointer
         app.state.agent_graph = graph
         try:

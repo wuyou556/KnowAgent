@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 import app.agent.checkpointer as module
 import app.main as main
+import app.bootstrap.agent as agent_bootstrap
 from app.config import Settings
 from tests.agent_fakes import make_llm
 
@@ -117,7 +118,7 @@ def test_lifespan_shares_graph_and_removes_state_on_shutdown(monkeypatch):
 
     model_factory = lambda: make_llm([AIMessage(content="first"), AIMessage(content="second")])
     monkeypatch.setattr(main, "open_checkpointer", factory)
-    monkeypatch.setattr(main, "create_chat_model", model_factory)
+    monkeypatch.setattr(agent_bootstrap, "create_chat_model", model_factory)
 
     async def run():
         async with main.app.router.lifespan_context(main.app):
@@ -149,7 +150,7 @@ def test_graph_initialization_failure_closes_checkpointer(monkeypatch):
         raise ValueError("invalid model config")
 
     monkeypatch.setattr(main, "open_checkpointer", factory)
-    monkeypatch.setattr(main, "create_chat_model", fail)
+    monkeypatch.setattr(agent_bootstrap, "create_chat_model", fail)
 
     async def run():
         with pytest.raises(ValueError, match="invalid model config"):

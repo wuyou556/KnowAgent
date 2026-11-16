@@ -9,7 +9,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.knowledge import KnowledgeSource
-from app.crud.knowledge_point import create_knowledge_point, get_knowledge_point_list
+from app.crud.knowledge_point import (
+    create_knowledge_point,
+    get_knowledge_point_content,
+    get_knowledge_point_list,
+    get_knowledge_point_relations,
+    search_knowledge_points,
+)
 from app.crud.source import get_source_list, get_source_page
 from app.crud.task import create_embed_task
 from app.config import get_settings
@@ -20,7 +26,11 @@ from app.exceptions import (
     StorageError,
     ValidationError,
 )
-from app.schemas.knowledge_point import SourceTreeResponse, KnowledgePointNode, SourceTree
+from app.schemas.knowledge_point import (
+    SourceTreeResponse, KnowledgePointNode, SourceTree,
+    KnowledgePointContentResult, KnowledgePointSearchItem, KnowledgePointSearchResult,
+    KnowledgePointSummary, RelatedKnowledgeResult,
+)
 from app.schemas.source import SourceListItem, SourceListResponse
 
 # ============ 本地存储工具 ============
@@ -186,6 +196,47 @@ class KnowledgeService:
         self.db.commit()
         return source
 
+
+    def search_knowledge_points(self, keyword: str) -> KnowledgePointSearchResult:
+        rows = search_knowledge_points(self.db, keyword, limit=20)
+        return KnowledgePointSearchResult(items=[
+            KnowledgePointSearchItem(id=row.id, name=row.title, full_title=row.full_title)
+            for row in rows
+        ])
+
+    def get_knowledge_content(self, kp_id) -> KnowledgePointContentResult:
+        row = get_knowledge_point_content(self.db, kp_id)
+        if row is None:
+            raise NotFoundError(f"知识点不存在：{kp_id}")
+        return KnowledgePointContentResult(
+            id=row.id,
+            name=row.title,
+            full_title=row.full_title,
+            level=row.level,
+            content=row.content,
+        )
+
+    def get_related_knowledge(self, kp_id) -> RelatedKnowledgeResult:
+        rows = get_knowledge_point_relations(self.db, kp_id)
+        if rows is None:
+            raise NotFoundError(f"知识点不存在：{kp_id}")
+
+        target, parent, children, siblings = rows
+
+        def to_summary(row) -> KnowledgePointSummary:
+            return KnowledgePointSummary(
+                id=row.id,
+                name=row.title,
+                full_title=row.full_title,
+                level=row.level,
+            )
+
+        return RelatedKnowledgeResult(
+            knowledge_point=to_summary(target),
+            parent=to_summary(parent) if parent is not None else None,
+            children=[to_summary(row) for row in children],
+            siblings=[to_summary(row) for row in siblings],
+        )
 
     def get_source_tree(self) -> SourceTreeResponse:
         points = get_knowledge_point_list(self.db)

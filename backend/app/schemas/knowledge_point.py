@@ -22,3 +22,34 @@ class SourceTree(BaseModel):
 class SourceTreeResponse(BaseModel):
     """按 source 分区：顶层是文件，每个文件下挂知识点树。"""
     sources: list[SourceTree]
+
+class KnowledgePointSearchItem(BaseModel):
+    id: UUID
+    name: str
+    full_title: str
+
+
+class KnowledgePointSearchResult(BaseModel):
+    items: list[KnowledgePointSearchItem]
+
+
+class KnowledgePointContentResult(BaseModel):
+    id: UUID
+    name: str
+    full_title: str
+    level: int
+    content: str | None
+
+
+class KnowledgePointSummary(BaseModel):
+    id: UUID
+    name: str
+    full_title: str
+    level: int
+
+
+class RelatedKnowledgeResult(BaseModel):
+    knowledge_point: KnowledgePointSummary
+    parent: KnowledgePointSummary | None
+    children: list[KnowledgePointSummary]
+    siblings: list[KnowledgePointSummary]

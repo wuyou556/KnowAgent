@@ -16,6 +16,7 @@ from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 import app.main as main
+import app.bootstrap.agent as agent_bootstrap
 from app.agent.checkpointer import open_checkpointer
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
@@ -145,7 +146,7 @@ def test_application_lifespan_reopens_persistent_graph(monkeypatch):
                 make_llm([AIMessage(content="first answer")]),
                 make_llm([AIMessage(content="second answer")]),
             ])
-            monkeypatch.setattr(main, "create_chat_model", lambda: next(models))
+            monkeypatch.setattr(agent_bootstrap, "create_chat_model", lambda: next(models))
             async with main.app.router.lifespan_context(main.app):
                 first_graph = main.app.state.agent_graph
                 first_connection = main.app.state.agent_checkpointer.conn
