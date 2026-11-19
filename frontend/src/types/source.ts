@@ -24,16 +24,7 @@ export interface SourceDetailResponse extends SourceStatusResponse {
 
 /** The only fields accepted by the backend confirm endpoint. */
 export interface ConfirmRequest {
-  major_points: Array<{
-    title: string
-    children: Array<{
-      title: string
-      children: Array<{
-        title: string
-        content: string
-      }>
-    }>
-  }>
+  categories: Array<{ title: string; knowledge_points: Array<{ title: string; content: string }> }>
 }
 
 /** The list endpoint uses `status`, while single-source endpoints use `parse_status`. */

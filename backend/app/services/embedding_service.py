@@ -12,30 +12,22 @@ class EmbeddingsService:
 
     @staticmethod
     def build_embedding_texts(rows: list) -> list[dict]:
-        """组装向量化文本。
+        """Build the exact input for each (chunk, knowledge point) pair."""
+        from app.services.chunk_service import embedding_text
 
-        只向量化最小知识点（level=3）：文本 = 完整路径 + 内容。
-        full_title 本身已含「L1/L2/L3 标题」全路径，层级上下文完整，
-        不再依赖同批任务里恰好有父级节点——分批领取时父级缺漏的问题就此消除。
-        """
-        results = []
-        for row in rows:
-            content = (row.content or "内容为空或缺失").strip()
-            text = f"{row.full_title}：{content}"
-            if not text.strip():
-                text = (row.title or "").strip() or "空知识点"
-
-            results.append({
-                "id": row.id,
-                "text": text,
+        return [
+            {
+                "id": chunk.id,
+                "text": embedding_text(point.full_title, chunk.chapter_path, chunk.content),
                 "metadata": {
-                    "title": row.title,
-                    "full_title": row.full_title,
-                    "level": row.level,
+                    "knowledge_point_id": point.id,
+                    "chapter_key": chunk.chapter_key,
+                    "chapter_path": chunk.chapter_path,
+                    "chunk_index": chunk.chunk_index,
                 },
-            })
-
-        return results
+            }
+            for chunk, point in rows
+        ]
 
     async def embedding(self, text: str) -> list[float]:
         completion = await self.client.embeddings.create(
@@ -61,7 +53,7 @@ class EmbeddingsService:
                 vectors[item.index] = item.embedding
 
             # 检查是否有缺失的索引（API 返回不完整）
-            if None in vectors:
+            if any(vector is None for vector in vectors):
                 raise ValueError(f"Embedding API 返回数据不完整，缺失索引: {[i for i, v in enumerate(vectors) if v is None]}")
 
             embeddings.extend(vectors)

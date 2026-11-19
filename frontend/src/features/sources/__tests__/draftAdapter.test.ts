@@ -1,89 +1,26 @@
 import { describe, expect, it } from 'vitest'
+import { adaptParsedResult, DraftValidationError, parseParsedDraft, toConfirmRequest } from '../draftAdapter'
 
-import {
-  DraftValidationError,
-  adaptParsedResult,
-  parseParsedDraft,
-  toConfirmRequest,
-} from '../draftAdapter'
-
-const serverDraft = {
-  major_points: [
-    {
-      title: '第一章',
-      full_title: '第一章',
-      level: 1,
-      children: [
-        {
-          title: '第一节',
-          full_title: '第一章/第一节',
-          level: 2,
-          children: [
-            {
-              title: '知识点',
-              full_title: '第一章/第一节/知识点',
-              level: 3,
-              content: '说明',
-            },
-          ],
-        },
-      ],
-    },
-  ],
-}
-
+const serverDraft = { categories: [{ title: 'Python', knowledge_points: [{ title: '异步编程', content: '# 内容' }] }] }
 describe('draft adapter', () => {
-  it('treats null parsed_result as not ready and accepts an empty draft', () => {
+  it('handles null and an empty draft', () => {
     expect(adaptParsedResult(null)).toBeNull()
-    expect(adaptParsedResult({ major_points: [] })).toEqual({ majorPoints: [] })
+    expect(adaptParsedResult({ categories: [] })).toEqual({ categories: [] })
   })
-
-  it('validates a three-level draft, clones it, and adds UI-only keys', () => {
+  it('clones two-level data and adds UI-only keys', () => {
     const original = structuredClone(serverDraft)
-    const editable = adaptParsedResult(serverDraft)
-
+    expect(adaptParsedResult(serverDraft)).toMatchObject({ categories: [{ uiKey: expect.any(String), title: 'Python', knowledgePoints: [{ uiKey: expect.any(String), title: '异步编程', content: '# 内容' }] }] })
     expect(serverDraft).toEqual(original)
-    expect(editable).toMatchObject({
-      majorPoints: [{
-        uiKey: expect.any(String),
-        title: '第一章',
-        children: [{
-          uiKey: expect.any(String),
-          children: [{ uiKey: expect.any(String), title: '知识点', content: '说明' }],
-        }],
-      }],
-    })
   })
-
-  it('rejects missing required fields and malformed levels', () => {
-    expect(() => parseParsedDraft({ major_points: [{ title: '章', children: [] }] })).not.toThrow()
-    expect(parseParsedDraft({ major_points: [{ title: '章' }] })).toEqual({
-      major_points: [{ title: '章', children: [] }],
-    })
-    expect(() => parseParsedDraft({})).toThrow(DraftValidationError)
-    expect(() => parseParsedDraft({ major_points: [{ title: '章', children: [{ title: '节', children: [{ title: '点' }] }] }] })).toThrow(DraftValidationError)
-    expect(() => parseParsedDraft({ major_points: [{ title: '章', children: [], level: '1' }] })).toThrow(DraftValidationError)
+  it('validates required fields and rejects the old structure', () => {
+    expect(parseParsedDraft({ categories: [{ title: 'Python' }] })).toEqual({ categories: [{ title: 'Python', knowledge_points: [] }] })
+    expect(() => parseParsedDraft({ major_points: [] })).toThrow(DraftValidationError)
+    expect(() => parseParsedDraft({ categories: [{ title: 'Python', knowledge_points: [{ title: '异步' }] }] })).toThrow(DraftValidationError)
   })
-
-  it('converts only editable business fields to the confirm DTO', () => {
-    const editable = adaptParsedResult(serverDraft)
-    if (!editable) throw new Error('expected editable draft')
-
-    editable.majorPoints[0].title = '修改后的章'
-    editable.majorPoints[0].uiKey = 'ui-changed'
-    const dto = toConfirmRequest(editable)
-
-    expect(dto).toEqual({
-      major_points: [{
-        title: '修改后的章',
-        children: [{
-          title: '第一节',
-          children: [{ title: '知识点', content: '说明' }],
-        }],
-      }],
-    })
-    expect(JSON.stringify(dto)).not.toContain('uiKey')
-    expect(JSON.stringify(dto)).not.toContain('full_title')
-    expect(JSON.stringify(dto)).not.toContain('level')
+  it('sends only business fields', () => {
+    const draft = adaptParsedResult(serverDraft)!
+    draft.categories[0]!.title = '修改分类'
+    expect(toConfirmRequest(draft)).toEqual({ categories: [{ title: '修改分类', knowledge_points: [{ title: '异步编程', content: '# 内容' }] }] })
+    expect(JSON.stringify(toConfirmRequest(draft))).not.toContain('uiKey')
   })
 })

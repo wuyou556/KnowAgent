@@ -112,7 +112,7 @@ import { RouterLink } from 'vue-router'
 import AppIcon from '../components/common/AppIcon.vue'
 import { getKnowledgeTree } from '../api/knowledge'
 import { getSourceList } from '../api/sources'
-import type { SourceTree } from '../types/knowledge'
+import type { Category } from '../types/knowledge'
 import type { SourceListItem } from '../types/source'
 import { sourceStatusPresentation } from '../features/sources/statusPresentation'
 import { toApiError, type ApiError } from '../utils/errors'
@@ -132,7 +132,7 @@ const navigationItems: NavigationItem[] = [
   { label: '上传文档', to: '/upload', icon: 'upload' },
 ]
 
-const knowledgeSources = ref<SourceTree[]>([])
+const categories = ref<Category[]>([])
 const documents = ref<SourceListItem[]>([])
 const searchQuery = ref('')
 const loading = ref(true)
@@ -140,20 +140,13 @@ const error = ref<ApiError | null>(null)
 let controller: AbortController | undefined
 let disposed = false
 
-function countNodes(nodes: SourceTree['points']): number {
-  return nodes.reduce((total, node) => total + 1 + countNodes(node.children), 0)
-}
-
 const stats = computed(() => ({
-  sources: loading.value || error.value ? '—' : knowledgeSources.value.length,
-  topics: loading.value || error.value ? '—' : knowledgeSources.value.reduce((total, source) => total + countNodes(source.points), 0),
+  sources: loading.value || error.value ? '—' : new Set(categories.value.flatMap((category) => category.source ? [category.source.id] : [])).size,
+  topics: loading.value || error.value ? '—' : categories.value.reduce((total, category) => total + category.knowledge_points.length, 0),
 }))
 
-function sourceContainsQuery(source: SourceTree, query: string): boolean {
-  const visit = (nodes: SourceTree['points']): boolean => nodes.some((node) =>
-    node.title.toLocaleLowerCase().includes(query) || visit(node.children),
-  )
-  return source.source_name.toLocaleLowerCase().includes(query) || visit(source.points)
+function categoryContainsQuery(category: Category, query: string): boolean {
+  return category.title.toLocaleLowerCase().includes(query) || category.knowledge_points.some((point) => point.title.toLocaleLowerCase().includes(query))
 }
 
 const filteredDocuments = computed(() => {
@@ -163,7 +156,7 @@ const filteredDocuments = computed(() => {
     .filter((document) => {
       if (!query) return true
       if (document.filename.toLocaleLowerCase().includes(query)) return true
-      return knowledgeSources.value.some((source) => source.source_id === document.source_id && sourceContainsQuery(source, query))
+      return categories.value.some((category) => category.source?.id === document.source_id && categoryContainsQuery(category, query))
     })
     .slice(0, 4)
 })
@@ -191,7 +184,7 @@ async function loadHomeData() {
       getSourceList({ page: 1, page_size: 20 }, { signal: current.signal }),
     ])
     if (disposed || current.signal.aborted) return
-    knowledgeSources.value = knowledgeResponse.sources
+    categories.value = knowledgeResponse.categories
     documents.value = sourceResponse.items
   } catch (cause) {
     if (disposed || current.signal.aborted) return

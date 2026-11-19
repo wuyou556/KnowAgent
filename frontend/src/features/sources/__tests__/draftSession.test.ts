@@ -17,7 +17,7 @@ const status = (): SourceStatusResponse => ({
   parse_error: null,
 })
 const parsedDraft = {
-  major_points: [{ title: '章', children: [{ title: '节', children: [{ title: '点', content: '内容' }] }] }],
+  categories: [{ title: '章', knowledge_points: [{ title: '点', content: '内容' }] }],
 }
 
 function mockApi(overrides: Partial<Record<keyof DraftApi, unknown>> = {}) {
@@ -38,14 +38,14 @@ describe('draft session', () => {
     const session = createDraftSession('source-1', api)
 
     await session.load()
-    session.draft.value!.majorPoints[0]!.title = '本地修改'
+    session.draft.value!.categories[0]!.title = '本地修改'
     expect(response.parsed_result).toEqual(original)
     expect(session.dirty.value).toBe(true)
 
     expect(await session.submit('confirm')).toBe(false)
     expect(session.needsStatusCheck.value).toBe(true)
     expect(session.canWrite.value).toBe(false)
-    expect(session.draft.value!.majorPoints[0]!.title).toBe('本地修改')
+    expect(session.draft.value!.categories[0]!.title).toBe('本地修改')
 
     await session.checkStatus()
     expect(session.needsStatusCheck.value).toBe(false)

@@ -33,7 +33,7 @@ class ParseService:
             # 超时、限流、5xx、网络抖动
             raise LLMError(f"LLM 调用失败: {source.name}") from e
         
-        if not parsed_knowledge.major_points:
+        if not parsed_knowledge.categories:
             raise LLMOutputError(f"解析结果为空，未能提取知识点: {source.name}")
         
         save_parsed_result(self.db, source.id, parsed_knowledge.model_dump(mode="json"))

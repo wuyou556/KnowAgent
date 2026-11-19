@@ -2,7 +2,7 @@ import { AxiosError, CanceledError, type AxiosProgressEvent, type AxiosResponse,
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiClient } from '../client'
-import { getKnowledgeTree } from '../knowledge'
+import { getKnowledgePoint, getKnowledgeTree } from '../knowledge'
 import { confirmSource, getSourceResult, getSourceStatus, rejectSource } from '../sources'
 import { uploadMarkdown } from '../upload'
 import { ApiError, responseToApiError, toApiError } from '../../utils/errors'
@@ -64,8 +64,8 @@ describe('real API methods', () => {
       .mockResolvedValueOnce(mockResponse({ ...statusResponse, parsed_result: null }))
       .mockResolvedValueOnce(mockResponse(statusResponse))
       .mockResolvedValueOnce(mockResponse(statusResponse))
-      .mockResolvedValueOnce(mockResponse({ sources: [] }))
-    const payload = { major_points: [] }
+      .mockResolvedValueOnce(mockResponse({ categories: [] }))
+    const payload = { categories: [] }
 
     await getSourceStatus('source/1')
     await getSourceResult('source-1')
@@ -84,9 +84,28 @@ describe('real API methods', () => {
     expect(Object.prototype.hasOwnProperty.call(requestSpy.mock.calls[3][0], 'data')).toBe(false)
   })
 
+  it('accepts category trees with nullable sources and preserves object keys', async () => {
+    const tree = { categories: [{ id: 'c1', title: 'Python', node_type: 'category', full_title: 'Python', source: null, knowledge_points: [{ id: 'p1', title: '异步', node_type: 'knowledge_point', full_title: 'Python/异步', object_key: 'points/p1.md' }] }] }
+    vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(tree))
+    await expect(getKnowledgeTree()).resolves.toEqual(tree)
+  })
+
+  it('rejects invalid category and knowledge point types', async () => {
+    const badTree = { categories: [{ id: 'c1', title: 'Python', node_type: 'category', full_title: 'Python', source: null, knowledge_points: [{ id: 'p1', title: '异步', node_type: 'category', full_title: 'Python/异步', object_key: 'x' }] }] }
+    vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(badTree))
+    await expect(getKnowledgeTree()).rejects.toMatchObject({ kind: 'invalid_response' })
+  })
+
+  it('loads a knowledge point detail and validates its response', async () => {
+    const detail = { id: 'point/1', title: '异步', node_type: 'knowledge_point', full_title: 'Python/异步', object_key: 'key.md', category: { id: 'category-1', title: 'Python' }, source: null, content: '# 正文', content_titles: [], created_at: '2026-11-16T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' }
+    const requestSpy = vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(detail))
+    await expect(getKnowledgePoint('point/1')).resolves.toEqual(detail)
+    expect(requestSpy.mock.calls[0][0].url).toBe('/knowledge-points/point%2F1')
+  })
+
   it('accepts an empty knowledge tree and rejects malformed response structures', async () => {
-    vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse({ sources: [] }))
-    await expect(getKnowledgeTree()).resolves.toEqual({ sources: [] })
+    vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse({ categories: [] }))
+    await expect(getKnowledgeTree()).resolves.toEqual({ categories: [] })
 
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse({
       ...statusResponse,
@@ -165,7 +184,7 @@ describe('request error classification', () => {
       status: 409,
     }))
 
-    await expect(confirmSource('source-1', { major_points: [] })).rejects.toMatchObject({ status: 409 })
+    await expect(confirmSource('source-1', { categories: [] })).rejects.toMatchObject({ status: 409 })
     expect(requestSpy).toHaveBeenCalledTimes(1)
   })
 })

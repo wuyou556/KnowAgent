@@ -1,16 +1,10 @@
-import type { KnowledgePointNode, SourceTree } from '../../types/knowledge'
-
-export function filterNode(node: KnowledgePointNode, query: string): KnowledgePointNode | null {
-  if (node.title.toLocaleLowerCase().includes(query)) return node
-  const children = node.children.map((child) => filterNode(child, query)).filter((child): child is KnowledgePointNode => child !== null)
-  return children.length ? { ...node, children } : null
-}
-
-export function filterSources(sources: SourceTree[], query: string): SourceTree[] {
+import type { Category } from '../../types/knowledge'
+export function filterCategories(categories: Category[], query: string): Category[] {
   const normalized = query.trim().toLocaleLowerCase()
-  if (!normalized) return sources
-  return sources.flatMap((source) => {
-    const points = source.points.map((point) => filterNode(point, normalized)).filter((point): point is KnowledgePointNode => point !== null)
-    return points.length ? [{ ...source, points }] : []
+  if (!normalized) return categories
+  return categories.flatMap((category) => {
+    if (category.title.toLocaleLowerCase().includes(normalized) || category.source?.name.toLocaleLowerCase().includes(normalized)) return [category]
+    const knowledge_points = category.knowledge_points.filter((point) => point.title.toLocaleLowerCase().includes(normalized))
+    return knowledge_points.length ? [{ ...category, knowledge_points }] : []
   })
 }

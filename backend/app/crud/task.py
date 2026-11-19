@@ -5,7 +5,6 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import KnowledgeSource
-from app.models.task import KnowledgeEmbeddingTask
 
 MAX_RETRY = 3
 
@@ -105,127 +104,6 @@ def reset_stale_sources(db: Session, timeout_minutes: int = 40) -> int:
             parse_started_at=None,
             retry_count=KnowledgeSource.retry_count + 1,
             updated_at=now,
-        )
-    )
-    db.commit()
-    return result.rowcount
-
-
-# ─────────────────────────────────────────
-# 向量化阶段（知识点级，独立任务表）
-# ─────────────────────────────────────────
-
-def create_embed_task(db: Session, knowledge_point_id) -> KnowledgeEmbeddingTask:
-    """为一个知识点创建向量化任务。不 commit，由调用方的事务边界统一提交。"""
-    task = KnowledgeEmbeddingTask(
-        knowledge_point_id=knowledge_point_id,
-        status="pending_embedding",
-    )
-    db.add(task)
-    db.flush()
-    return task
-
-
-def claim_next_embed_batch(db: Session, size: int = 10) -> list[KnowledgeEmbeddingTask]:
-    """批量领取待向量化任务：pending_embedding -> embedding。
-
-    一次锁定并更新最多 size 条，拿回的 id 列表再查成 ORM 对象，
-    以便一次性喂给 EmbeddingsService.embeddings_batch。
-    """
-    now = datetime.now(timezone.utc)
-    locked_ids = (
-        select(KnowledgeEmbeddingTask.id)
-        .where(KnowledgeEmbeddingTask.status == "pending_embedding")
-        .order_by(KnowledgeEmbeddingTask.created_at)
-        .limit(size)
-        .with_for_update(skip_locked=True)
-        .scalar_subquery()
-    )
-    stmt = (
-        update(KnowledgeEmbeddingTask)
-        .where(KnowledgeEmbeddingTask.id.in_(locked_ids))
-        .values(status="embedding", started_at=now)
-        .returning(KnowledgeEmbeddingTask.id)
-    )
-    task_ids = list(db.execute(stmt).scalars())
-    db.commit()
-    if not task_ids:
-        return []
-    return list(
-        db.execute(
-            select(KnowledgeEmbeddingTask)
-            .where(KnowledgeEmbeddingTask.id.in_(task_ids))
-            .order_by(KnowledgeEmbeddingTask.created_at)
-        ).scalars()
-    )
-
-
-def mark_tasks_completed(db: Session, task_ids: list) -> None:
-    """批量标记向量化完成。"""
-    if not task_ids:
-        return
-    db.execute(
-        update(KnowledgeEmbeddingTask)
-        .where(KnowledgeEmbeddingTask.id.in_(task_ids))
-        .values(status="completed", completed_at=datetime.now(timezone.utc))
-    )
-    db.commit()
-
-
-def mark_tasks_failed(db: Session, task_ids: list, error: str) -> None:
-    """批量处理向量化失败：未超重试上限退回 pending_embedding，超限标 failed。"""
-    if not task_ids:
-        return
-    now = datetime.now(timezone.utc)
-    db.execute(
-        update(KnowledgeEmbeddingTask)
-        .where(
-            KnowledgeEmbeddingTask.id.in_(task_ids),
-            KnowledgeEmbeddingTask.retry_count >= MAX_RETRY,
-        )
-        .values(status="failed", error=error[:2000], completed_at=now)
-    )
-    db.execute(
-        update(KnowledgeEmbeddingTask)
-        .where(
-            KnowledgeEmbeddingTask.id.in_(task_ids),
-            KnowledgeEmbeddingTask.retry_count < MAX_RETRY,
-        )
-        .values(
-            status="pending_embedding",
-            error=error[:2000],
-            started_at=None,
-            retry_count=KnowledgeEmbeddingTask.retry_count + 1,
-        )
-    )
-    db.commit()
-
-
-def reset_stale_embed_tasks(db: Session, timeout_minutes: int = 30) -> int:
-    """卡在 embedding 超时的任务：未超上限退回 pending_embedding，超限标 failed。"""
-    threshold = datetime.now(timezone.utc) - timedelta(minutes=timeout_minutes)
-    now = datetime.now(timezone.utc)
-
-    db.execute(
-        update(KnowledgeEmbeddingTask)
-        .where(
-            KnowledgeEmbeddingTask.status == "embedding",
-            KnowledgeEmbeddingTask.started_at < threshold,
-            KnowledgeEmbeddingTask.retry_count >= MAX_RETRY,
-        )
-        .values(status="failed", error="处理超时，超过最大重试次数", completed_at=now)
-    )
-    result = db.execute(
-        update(KnowledgeEmbeddingTask)
-        .where(
-            KnowledgeEmbeddingTask.status == "embedding",
-            KnowledgeEmbeddingTask.started_at < threshold,
-            KnowledgeEmbeddingTask.retry_count < MAX_RETRY,
-        )
-        .values(
-            status="pending_embedding",
-            started_at=None,
-            retry_count=KnowledgeEmbeddingTask.retry_count + 1,
         )
     )
     db.commit()

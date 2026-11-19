@@ -1,27 +1,34 @@
+from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
-class KnowledgePointNode(BaseModel):
-    """递归知识点节点（读侧，仅标题，不含 content）。"""
+class KnowledgeSourceSummary(BaseModel):
+    id: UUID
+    name: str
+
+
+class KnowledgePointTreeItem(BaseModel):
     id: UUID
     title: str
+    node_type: str
     full_title: str
-    level: int
-    children: list["KnowledgePointNode"] = Field(default_factory=list)
+    object_key: str
 
 
-class SourceTree(BaseModel):
-    """单个 source（文件）下的知识点树。"""
-    source_id: UUID
-    source_name: str
-    points: list[KnowledgePointNode]          # 该文件的 L1 列表
+class CategoryTreeItem(BaseModel):
+    id: UUID
+    title: str
+    node_type: str
+    full_title: str
+    source: KnowledgeSourceSummary | None
+    knowledge_points: list[KnowledgePointTreeItem]
 
 
-class SourceTreeResponse(BaseModel):
-    """按 source 分区：顶层是文件，每个文件下挂知识点树。"""
-    sources: list[SourceTree]
+class KnowledgeTreeResponse(BaseModel):
+    categories: list[CategoryTreeItem]
+
 
 class KnowledgePointSearchItem(BaseModel):
     id: UUID
@@ -37,15 +44,16 @@ class KnowledgePointContentResult(BaseModel):
     id: UUID
     name: str
     full_title: str
-    level: int
+    node_type: str
     content: str | None
+    object_key: str | None
 
 
 class KnowledgePointSummary(BaseModel):
     id: UUID
     name: str
     full_title: str
-    level: int
+    node_type: str
 
 
 class RelatedKnowledgeResult(BaseModel):
@@ -53,3 +61,22 @@ class RelatedKnowledgeResult(BaseModel):
     parent: KnowledgePointSummary | None
     children: list[KnowledgePointSummary]
     siblings: list[KnowledgePointSummary]
+
+
+class KnowledgePointCategorySummary(BaseModel):
+    id: UUID
+    title: str
+
+
+class KnowledgePointDetailResult(BaseModel):
+    id: UUID
+    title: str
+    node_type: str
+    full_title: str
+    category: KnowledgePointCategorySummary
+    source: KnowledgeSourceSummary | None
+    content: str
+    content_titles: list[dict]
+    object_key: str
+    created_at: datetime
+    updated_at: datetime

@@ -137,14 +137,26 @@ def test_postgres_search_uses_literal_matching_and_limit():
                 )
                 db.add(source)
                 db.flush()
+                category_id = uuid4()
+                db.add(KnowledgePoint(
+                    id=category_id,
+                    source_id=source.id,
+                    node_type="category",
+                    title="搜索测试",
+                    full_title="搜索测试",
+                ))
                 for i in range(25):
                     db.add(KnowledgePoint(
-                        id=uuid4(), source_id=source.id, title=f"{token}%{i:02}",
-                        full_title=f"{token}%{i:02}", level=1,
+                        id=uuid4(), source_id=source.id, category_id=category_id,
+                        title=f"{token}%{i:02}", full_title=f"搜索测试/{token}%{i:02}",
+                        node_type="knowledge_point", content="# content",
+                        object_key=f"knowledge-points/{i}.md",
                     ))
                 db.add(KnowledgePoint(
-                    id=uuid4(), source_id=source.id, title=f"{token}_other",
-                    full_title=f"{token}_other", level=1,
+                    id=uuid4(), source_id=source.id, category_id=category_id,
+                    title=f"{token}_other", full_title=f"搜索测试/{token}_other",
+                    node_type="knowledge_point", content="# content",
+                    object_key="knowledge-points/other.md",
                 ))
                 db.flush()
                 items = KnowledgeService(db).search_knowledge_points(f"{token}%").items

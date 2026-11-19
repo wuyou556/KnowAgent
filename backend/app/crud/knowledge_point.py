@@ -1,6 +1,6 @@
-from typing import Optional
-from uuid import UUID
 from datetime import datetime, timezone
+from typing import Optional
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,46 +10,48 @@ from app.models.knowledge import KnowledgePoint
 
 def create_knowledge_point(
     db: Session,
-    source_id: UUID,
+    source_id: UUID | None,
+    category_id: UUID | None,
+    node_type: str,
     title: str,
     full_title: str,
-    level: int,
-    parent_id: Optional[UUID] = None,
-    content: Optional[str] = None,
-    embedding: Optional[list[float]] = None
+    content: str | None = None,
+    content_titles: list[dict] | None = None,
+    object_key: str | None = None,
+    id: UUID | None = None,
 ) -> KnowledgePoint:
     now = datetime.now(timezone.utc)
     kp = KnowledgePoint(
+        id=id or uuid4(),
         source_id=source_id,
+        category_id=category_id,
+        node_type=node_type,
         title=title,
         full_title=full_title,
-        level=level,
-        parent_id=parent_id,
         content=content,
-        embedding=embedding,
+        content_titles=content_titles,
+        object_key=object_key,
         created_at=now,
-        updated_at=now
+        updated_at=now,
     )
     db.add(kp)
     db.flush()
     return kp
 
 
-def get_knowledge_point_by_id(
-    db: Session,
-    kp_id: UUID
-) -> Optional[KnowledgePoint]:
-    """根据 ID 查询知识点"""
-    stmt = select(KnowledgePoint).where(KnowledgePoint.id == kp_id)
-    return db.execute(stmt).scalar_one_or_none()
+def get_knowledge_point_by_id(db: Session, kp_id: UUID) -> Optional[KnowledgePoint]:
+    return db.execute(
+        select(KnowledgePoint).where(KnowledgePoint.id == kp_id)
+    ).scalar_one_or_none()
+
 
 def get_knowledge_point_list(db: Session) -> list[KnowledgePoint]:
-    stmt = select(KnowledgePoint).order_by(KnowledgePoint.created_at)
-    points = db.execute(stmt).scalars().all()
-    return points
+    stmt = select(KnowledgePoint).order_by(KnowledgePoint.created_at, KnowledgePoint.id)
+    return list(db.execute(stmt).scalars().all())
+
 
 def search_knowledge_points(db: Session, keyword: str, limit: int):
-    """按标题进行字面包含匹配，仅读取搜索结果需要的字段。"""
+    """按标题进行字面包含匹配，保留旧 Tool 的字段契约。"""
     stmt = (
         select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.full_title)
         .where(KnowledgePoint.title.icontains(keyword, autoescape=True))
@@ -60,61 +62,72 @@ def search_knowledge_points(db: Session, keyword: str, limit: int):
 
 
 def get_knowledge_point_content(db: Session, kp_id: UUID):
-    """按 ID 读取知识点讲解所需字段，不加载 embedding 等无关字段。"""
     stmt = select(
         KnowledgePoint.id,
         KnowledgePoint.title,
         KnowledgePoint.full_title,
-        KnowledgePoint.level,
+        KnowledgePoint.node_type,
         KnowledgePoint.content,
+        KnowledgePoint.object_key,
     ).where(KnowledgePoint.id == kp_id)
     return db.execute(stmt).one_or_none()
 
 
+def get_knowledge_point_detail(db: Session, kp_id: UUID):
+    point = db.get(KnowledgePoint, kp_id)
+    if point is None:
+        return None
+    category = None
+    if point.node_type == "knowledge_point" and point.category_id is not None:
+        category = db.get(KnowledgePoint, point.category_id)
+    source = None
+    if point.source_id is not None:
+        from app.models.knowledge import KnowledgeSource
+
+        source = db.get(KnowledgeSource, point.source_id)
+    return point, category, source
+
+
 def get_knowledge_point_relations(db: Session, kp_id: UUID):
-    """读取目标知识点及其父级、子级和兄弟节点的标题信息。"""
-    summary_columns = (
+    """读取 Category / KnowledgePoint 的直接父子和同级关系。"""
+    columns = (
         KnowledgePoint.id,
         KnowledgePoint.source_id,
         KnowledgePoint.title,
         KnowledgePoint.full_title,
-        KnowledgePoint.level,
-        KnowledgePoint.parent_id,
+        KnowledgePoint.node_type,
+        KnowledgePoint.category_id,
     )
     target = db.execute(
-        select(*summary_columns).where(KnowledgePoint.id == kp_id)
+        select(*columns).where(KnowledgePoint.id == kp_id)
     ).one_or_none()
     if target is None:
         return None
 
     parent = None
-    if target.parent_id is not None:
+    if target.category_id is not None:
         parent = db.execute(
-            select(*summary_columns).where(
-                KnowledgePoint.id == target.parent_id,
-                KnowledgePoint.source_id == target.source_id,
-            )
+            select(*columns).where(KnowledgePoint.id == target.category_id)
         ).one_or_none()
 
     children = db.execute(
-        select(*summary_columns)
-        .where(
-            KnowledgePoint.parent_id == target.id,
-            KnowledgePoint.source_id == target.source_id,
-        )
+        select(*columns)
+        .where(KnowledgePoint.category_id == target.id)
         .order_by(KnowledgePoint.full_title, KnowledgePoint.id)
     ).all()
 
-    sibling_parent_filter = (
-        KnowledgePoint.parent_id == target.parent_id
-        if target.parent_id is not None
-        else KnowledgePoint.parent_id.is_(None)
-    )
+    if target.node_type == "category":
+        sibling_filter = KnowledgePoint.node_type == "category"
+        sibling_category_filter = KnowledgePoint.category_id.is_(None)
+    else:
+        sibling_filter = KnowledgePoint.node_type == "knowledge_point"
+        sibling_category_filter = KnowledgePoint.category_id == target.category_id
+
     siblings = db.execute(
-        select(*summary_columns)
+        select(*columns)
         .where(
-            sibling_parent_filter,
-            KnowledgePoint.source_id == target.source_id,
+            sibling_filter,
+            sibling_category_filter,
             KnowledgePoint.id != target.id,
         )
         .order_by(KnowledgePoint.full_title, KnowledgePoint.id)

@@ -1,41 +1,28 @@
-from typing import Dict
 from langchain_openai import ChatOpenAI
 from langchain.messages import SystemMessage, HumanMessage
 from app.config import get_settings
-from app.schemas.knowledge_parse import LLM_ParsedKnowledge, ParsedKnowledge, build_full_titles
+from app.schemas.knowledge_parse import LLM_ParsedKnowledge, ParsedKnowledge
 
 SYSTEM_PROMPT = """
-你是一个知识点拆分专家。请将下面的 Markdown 文档拆分为三层结构的知识点：
+你是一个知识点整理专家。请将下面的 Markdown 文档整理为两层结构：Category 和 KnowledgePoint。
 
-层级规则：
-- Level 1 (大知识点): 主题性的大分类，如"Python 基础语法"、"数据结构"
-- Level 2 (子知识点): 具体的知识主题，如"列表操作"、"字典用法"
-- Level 3 (讲解内容): 每个子知识点下的详细讲解，保留原文
+要求：
+- Category 是用于归类的大主题，例如 Python、数据库、计算机网络。
+- KnowledgePoint 是相对完整、可独立学习的知识主题。
+- 每个 KnowledgePoint 必须生成一份完整、连贯、标准 Markdown 内容。
+- Markdown 内容应保留原文的重要知识，不要输出摘要或零散片段。
+- 不要输出 level、full_title、object_key、content_titles 或 id，这些字段由后端生成。
+- 返回严格 JSON，不要包含 Markdown 代码围栏。
 
-命名约束：
-- L2 和 L3 的标题**不能相同**
-- 如果某个 L2 下只有 1 条内容，L3 标题必须比 L2 更具体
-  例如 L2="call" → L3="call 的语法与示例"，而不是 L3="call"
-- L3 标题用「作用」「语法」「示例」「注意事项」等标准词
-
-合并规则：
-- 相关的小主题（如 call/apply/bind）应合并到同一个 L2
-- 防抖、节流、this 指向等属于"函数进阶"，不要单独提为 L1
-
-返回格式（严格 JSON）：
+返回格式：
 {
-  "major_points": [
+  "categories": [
     {
-      "title": "大知识点名称",
-      "children": [
+      "title": "Python",
+      "knowledge_points": [
         {
-          "title": "子知识点名称",
-          "children": [
-            {
-              "title": "内容点标题",
-              "content": "详细讲解内容"
-            }
-          ]
+          "title": "异步编程",
+          "content": "# 异步编程\\n\\n完整的 Markdown 内容"
         }
       ]
     }
@@ -71,11 +58,6 @@ class KnowledgeParser:
         Returns:
             ParsedKnowledge: 结构化的知识点树
         """
-        # 1. 调用 LLM 拆分
-        result = await self._call_llm(markdown_content)
-
-        # 2. 生成 full_title 并返回
-        return build_full_titles(result)
+        return await self._call_llm(markdown_content)
 
 
-        

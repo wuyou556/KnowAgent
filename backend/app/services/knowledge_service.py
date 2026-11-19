@@ -2,7 +2,7 @@
 import asyncio
 import hashlib
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -12,14 +12,16 @@ from app.models.knowledge import KnowledgeSource
 from app.crud.knowledge_point import (
     create_knowledge_point,
     get_knowledge_point_content,
+    get_knowledge_point_detail,
     get_knowledge_point_list,
     get_knowledge_point_relations,
     search_knowledge_points,
 )
 from app.crud.source import get_source_list, get_source_page
-from app.crud.task import create_embed_task
 from app.config import get_settings
-from app.schemas.knowledge_parse import ParsedKnowledge, build_full_titles
+from app.schemas.knowledge_parse import ParsedKnowledge
+from app.utils.markdown import extract_content_titles
+from app.services.chunk_service import rebuild_knowledge_point_chunks
 from app.exceptions import (
     DuplicateError,
     NotFoundError,
@@ -27,9 +29,11 @@ from app.exceptions import (
     ValidationError,
 )
 from app.schemas.knowledge_point import (
-    SourceTreeResponse, KnowledgePointNode, SourceTree,
+    CategoryTreeItem, KnowledgePointTreeItem, KnowledgeSourceSummary,
+    KnowledgeTreeResponse,
     KnowledgePointContentResult, KnowledgePointSearchItem, KnowledgePointSearchResult,
     KnowledgePointSummary, RelatedKnowledgeResult,
+    KnowledgePointCategorySummary, KnowledgePointDetailResult,
 )
 from app.schemas.source import SourceListItem, SourceListResponse
 
@@ -50,6 +54,10 @@ class LocalFileStorage:
         return f"{date_path}/{content_hash}_{random_suffix}.md"
 
     @staticmethod
+    def generate_knowledge_point_object_key(knowledge_point_id: UUID, content_hash: str) -> str:
+        return f"knowledge-points/{knowledge_point_id}/{content_hash}.md"
+
+    @staticmethod
     def _write(path: Path, content: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
@@ -58,6 +66,9 @@ class LocalFileStorage:
         """保存文件到本地磁盘"""
         full_path = self.base_dir / object_key
         await asyncio.to_thread(self._write, full_path, content)
+
+    def save_sync(self, object_key: str, content: bytes) -> None:
+        self._write(self.base_dir / object_key, content)
 
     async def read(self, object_key: str) -> bytes:
         full_path = self.base_dir / object_key
@@ -71,6 +82,11 @@ class LocalFileStorage:
         full_path = self.base_dir / object_key
         if full_path.exists():
             await asyncio.to_thread(full_path.unlink)
+
+    def delete_sync(self, object_key: str) -> None:
+        full_path = self.base_dir / object_key
+        if full_path.exists():
+            full_path.unlink()
 
     async def exists(self, object_key: str) -> bool:
         return await asyncio.to_thread((self.base_dir / object_key).exists)
@@ -90,26 +106,47 @@ class KnowledgeService:
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
     # ---------- 内部工具 ----------
-    def _save_tree(self, source_id, parsed: ParsedKnowledge) -> None:
-        """入口:遍历顶层大知识点,逐棵调用 _save_node。"""
-        for major in parsed.major_points:
-            self._save_node(source_id, major, parent_id=None)
+    def _save_tree(self, source_id: UUID, parsed: ParsedKnowledge) -> list[str]:
+        """持久化 Category -> KnowledgePoint 结构，并返回生成的 object keys"""
+        created_object_keys: list[str] = []
+        for category in parsed.categories:
+            category_row = create_knowledge_point(
+                db=self.db,
+                source_id=source_id,
+                category_id=None,
+                node_type="category",
+                title=category.title,
+                full_title=category.title,
+            )
+            for point in category.knowledge_points:
+                point_id = uuid4()
+                content = point.content.strip()
+                content_bytes = content.encode("utf-8")
+                content_hash = hashlib.sha256(content_bytes).hexdigest()
+                object_key = self.storage.generate_knowledge_point_object_key(
+                    point_id,
+                    content_hash,
+                )
+                try:
+                    self.storage.save_sync(object_key, content_bytes)
+                except OSError as exc:
+                    raise StorageError("知识点 Markdown 文件存储失败") from exc
 
-    def _save_node(self, source_id, node, parent_id) -> None:
-        """知识点入库，DFS 递归写三层树。仅最小知识点（level=3）建向量化 task。"""
-        kp = create_knowledge_point(
-            db=self.db,
-            source_id=source_id,
-            title=node.title,
-            full_title=node.full_title,
-            level=node.level,
-            parent_id=parent_id,
-            content=getattr(node, "content", None),
-        )
-        if node.level == 3:
-            create_embed_task(db=self.db, knowledge_point_id=kp.id)
-        for child in getattr(node, "children", []):
-            self._save_node(source_id, child, kp.id)
+                created_object_keys.append(object_key)
+                create_knowledge_point(
+                    db=self.db,
+                    id=point_id,
+                    source_id=source_id,
+                    category_id=category_row.id,
+                    node_type="knowledge_point",
+                    title=point.title,
+                    full_title=f"{category.title}/{point.title}",
+                    content=content,
+                    content_titles=extract_content_titles(content),
+                    object_key=object_key,
+                )
+                rebuild_knowledge_point_chunks(self.db, point_id)
+        return created_object_keys
         
     # ---------- 对外接口 ----------
 
@@ -178,11 +215,21 @@ class KnowledgeService:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
             raise ValidationError(f"当前状态 {source.parse_status}，无法确认")
-        parsed = build_full_titles(parsed_input)
-        self._save_tree(source_id, parsed)
-        source.parse_status = "confirmed"
-        source.parsed_result = None
-        self.db.commit()
+        parsed = parsed_input if isinstance(parsed_input, ParsedKnowledge) else ParsedKnowledge.model_validate(parsed_input)
+        created_object_keys: list[str] = []
+        try:
+            created_object_keys = self._save_tree(source_id, parsed)
+            source.parse_status = "confirmed"
+            source.parsed_result = None
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            for object_key in created_object_keys:
+                try:
+                    self.storage.delete_sync(object_key)
+                except OSError:
+                    pass
+            raise
         return source
 
     def reject_source(self, source_id) -> KnowledgeSource:
@@ -212,8 +259,9 @@ class KnowledgeService:
             id=row.id,
             name=row.title,
             full_title=row.full_title,
-            level=row.level,
+            node_type=row.node_type,
             content=row.content,
+            object_key=row.object_key,
         )
 
     def get_related_knowledge(self, kp_id) -> RelatedKnowledgeResult:
@@ -228,7 +276,7 @@ class KnowledgeService:
                 id=row.id,
                 name=row.title,
                 full_title=row.full_title,
-                level=row.level,
+                node_type=row.node_type,
             )
 
         return RelatedKnowledgeResult(
@@ -238,42 +286,67 @@ class KnowledgeService:
             siblings=[to_summary(row) for row in siblings],
         )
 
-    def get_source_tree(self) -> SourceTreeResponse:
+    def get_category_tree(self) -> KnowledgeTreeResponse:
         points = get_knowledge_point_list(self.db)
-        sources = {source.id: source.name for source in get_source_list(self.db)}
-
-        by_parent = {}
-        roots = []
+        sources = {source.id: source for source in get_source_list(self.db)}
+        categories = [point for point in points if point.node_type == "category"]
+        knowledge_points_by_category: dict[UUID, list] = {}
         for point in points:
-            if point.parent_id is None:
-                roots.append(point)
-            else:
-                by_parent.setdefault(point.parent_id, []).append(point)
+            if point.node_type == "knowledge_point" and point.category_id is not None:
+                knowledge_points_by_category.setdefault(point.category_id, []).append(point)
 
-        def build(parent_id):
-            return [
-                KnowledgePointNode(
-                    id=point.id,
-                    title=point.title,
-                    full_title=point.full_title,
-                    level=point.level,
-                    children=build(point.id),
+        result: list[CategoryTreeItem] = []
+        for category in categories:
+            source = sources.get(category.source_id)
+            result.append(
+                CategoryTreeItem(
+                    id=category.id,
+                    title=category.title,
+                    node_type=category.node_type,
+                    full_title=category.full_title,
+                    source=(
+                        KnowledgeSourceSummary(id=source.id, name=source.name)
+                        if source is not None
+                        else None
+                    ),
+                    knowledge_points=[
+                        KnowledgePointTreeItem(
+                            id=point.id,
+                            title=point.title,
+                            node_type=point.node_type,
+                            full_title=point.full_title,
+                            object_key=point.object_key or "",
+                        )
+                        for point in knowledge_points_by_category.get(category.id, [])
+                    ],
                 )
-                for point in by_parent.get(parent_id, [])
-            ]
-
-        trees = {}
-        for root in roots:
-            node = KnowledgePointNode(
-                id=root.id, title=root.title, full_title=root.full_title,
-                level=root.level, children=build(root.id)
             )
-            trees.setdefault(root.source_id, []).append(node)
+        return KnowledgeTreeResponse(categories=result)
 
-        return SourceTreeResponse(sources=[
-            SourceTree(source_id=sid, source_name=sources.get(sid, ""), points=nodes)
-            for sid, nodes in trees.items()
-        ])
+    def get_knowledge_point_detail(self, kp_id) -> KnowledgePointDetailResult:
+        row = get_knowledge_point_detail(self.db, kp_id)
+        if row is None:
+            raise NotFoundError(f"知识点不存在：{kp_id}")
+        point, category, source = row
+        if point.node_type != "knowledge_point" or category is None:
+            raise ValidationError("只有 KnowledgePoint 支持详情查询")
+        return KnowledgePointDetailResult(
+            id=point.id,
+            title=point.title,
+            node_type=point.node_type,
+            full_title=point.full_title,
+            category=KnowledgePointCategorySummary(id=category.id, title=category.title),
+            source=(
+                KnowledgeSourceSummary(id=source.id, name=source.name)
+                if source is not None
+                else None
+            ),
+            content=point.content or "",
+            content_titles=point.content_titles or [],
+            object_key=point.object_key or "",
+            created_at=point.created_at,
+            updated_at=point.updated_at,
+        )
 
     def list_sources(self, page: int, page_size: int) -> SourceListResponse:
         """上传记录分页，覆盖全部 parse_status。"""

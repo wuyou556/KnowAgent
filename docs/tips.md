@@ -15,3 +15,4 @@
                                                             "created_at",
                                                             "id"
                                                         )
+- 先版本token计算不精确，后期换qwen专用的计算工具

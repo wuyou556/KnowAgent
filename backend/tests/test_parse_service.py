@@ -16,12 +16,7 @@ import pytest
 from app.database import SessionLocal
 from app.exceptions import LLMError, LLMOutputError, NotFoundError
 from app.models.knowledge import KnowledgeSource
-from app.schemas.knowledge_parse import (
-    ContentKnowledgePoint,
-    MajorKnowledgePoint,
-    ParsedKnowledge,
-    SubKnowledgePoint,
-)
+from app.schemas.knowledge_parse import CategoryDraft, KnowledgePointDraft, ParsedKnowledge
 from app.services.llm_parse_service import ParseService
 
 
@@ -58,26 +53,15 @@ class FakeParser:
 
 
 def make_parsed(title: str = "作用域") -> ParsedKnowledge:
-    """一棵最小的三层树：1 个 L1 → 1 个 L2 → 1 个 L3。"""
+    """一个最小的 Category → KnowledgePoint 结构。"""
     return ParsedKnowledge(
-        major_points=[
-            MajorKnowledgePoint(
+        categories=[
+            CategoryDraft(
                 title=title,
-                full_title=title,
-                level=1,
-                children=[
-                    SubKnowledgePoint(
+                knowledge_points=[
+                    KnowledgePointDraft(
                         title="闭包",
-                        full_title=f"{title}/闭包",
-                        level=2,
-                        children=[
-                            ContentKnowledgePoint(
-                                title="闭包的定义与示例",
-                                full_title=f"{title}/闭包/闭包的定义与示例",
-                                level=3,
-                                content="内层函数访问外层函数作用域",
-                            )
-                        ],
+                        content="# 闭包\n\n内层函数访问外层函数作用域",
                     )
                 ],
             )
@@ -136,8 +120,8 @@ def test_parse_saves_draft_and_sets_awaiting_confirm(db, source):
     saved = db.get(KnowledgeSource, source.id)
     assert saved.parse_status == "awaiting_confirm"
     assert saved.parse_error is None
-    assert saved.parsed_result["major_points"][0]["title"] == "作用域"
-    assert saved.parsed_result["major_points"][0]["children"][0]["full_title"] == "作用域/闭包"
+    assert saved.parsed_result["categories"][0]["title"] == "作用域"
+    assert saved.parsed_result["categories"][0]["knowledge_points"][0]["title"] == "闭包"
 
 
 def test_parse_decodes_utf8_before_calling_llm(db, source):
@@ -203,7 +187,7 @@ def test_parse_rejects_empty_result(db, source):
     """LLM 返回空树：LLMOutputError（retryable=False），不能存一份空草稿让用户确认。"""
     service = ParseService(
         db,
-        parser=FakeParser(result=ParsedKnowledge(major_points=[])),
+        parser=FakeParser(result=ParsedKnowledge(categories=[])),
         storage=FakeStorage(content=b"# x"),
     )
 

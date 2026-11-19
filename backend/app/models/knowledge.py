@@ -30,19 +30,78 @@ class KnowledgeSource(Base):
     
 
 class KnowledgePoint(Base):
-    """知识点表（三层树形结构）"""
+    """知识节点表：Category 根节点和 KnowledgePoint 叶节点。"""
     __tablename__ = "knowledge_points"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    source_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_sources.id", ondelete="CASCADE"), nullable=False)
-    parent_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=True)
+    source_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_sources.id", ondelete="SET NULL"), nullable=True)
+    category_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), nullable=True)
+    node_type = Column(String(30), nullable=False)  # category / knowledge_point
     title = Column(String(200), nullable=False)
-    full_title = Column(String(500), unique=True, nullable=False)
-    level = Column(SmallInteger, nullable=False)  # 1=major, 2=sub, 3=content
-    content = Column(Text, nullable=True)  # 仅 level=3 有内容
-    embedding = Column(Vector(1024), nullable=True)  # 知识点向量，NULL 表示未向量化
+    full_title = Column(String(500), nullable=False)
+    content = Column(Text, nullable=True)  # 仅 knowledge_point 有内容
+    content_titles = Column(JSONB(none_as_null=True), nullable=True)  # 由 Markdown 内容自动提取
+    object_key = Column(String(500), nullable=True)  # LLM 生成 Markdown 的对象存储路径
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        CheckConstraint(
+            "node_type IN ('category', 'knowledge_point')",
+            name="ck_knowledge_point_node_type",
+        ),
+        CheckConstraint(
+            "(node_type = 'category' AND category_id IS NULL AND content IS NULL AND content_titles IS NULL AND object_key IS NULL) "
+            "OR (node_type = 'knowledge_point' AND category_id IS NOT NULL AND content IS NOT NULL AND object_key IS NOT NULL)",
+            name="ck_knowledge_point_shape",
+        ),
+        Index("idx_knowledge_point_node_type", "node_type"),
+        Index("idx_knowledge_point_category_id", "category_id"),
+    )
+
+
+class KnowledgeChunk(Base):
+    """RAG Chunk 预留表；本阶段不生成 Chunk 或 Embedding。"""
+    __tablename__ = "knowledge_chunks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    knowledge_point_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("knowledge_points.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chapter_key = Column(String(100), nullable=False)
+    chapter_title = Column(String(500), nullable=False)
+    chapter_path = Column(JSONB, nullable=False)
+    chunk_index = Column(Integer, nullable=False)
+    chunk_count = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    token_count = Column(Integer, nullable=False)
+    overlap_tokens = Column(Integer, nullable=False, default=0)
+    content_hash = Column(String(64), nullable=False)
+    embedding = Column(Vector(1024), nullable=True)
+    embedding_model = Column(String(200), nullable=True)
+    embedding_status = Column(String(20), nullable=False, default="pending_embedding", server_default="pending_embedding")
+    embedding_error = Column(Text, nullable=True)
+    embedding_retry_count = Column(SmallInteger, nullable=False, default=0, server_default="0")
+    embedding_started_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    embedding_completed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    embedding_claim_id = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_knowledge_chunk_point_chapter", "knowledge_point_id", "chapter_key", "chunk_index"),
+        Index("idx_chunk_embedding_pending", "embedding_status", "created_at", "id"),
+        CheckConstraint("embedding_status IN ('pending_embedding', 'embedding', 'completed', 'failed')", name="ck_chunk_embedding_status"),
+        CheckConstraint("embedding_retry_count >= 0", name="ck_chunk_embedding_retry_count"),
+        UniqueConstraint(
+            "knowledge_point_id",
+            "chapter_key",
+            "chunk_index",
+            name="uq_knowledge_chunk_point_chapter_index",
+        ),
+    )
 
 
 class KnowledgePointPrerequisite(Base):

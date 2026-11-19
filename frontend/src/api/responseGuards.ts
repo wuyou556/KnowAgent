@@ -1,5 +1,5 @@
 import { ApiError } from '../utils/errors'
-import type { KnowledgePointNode, SourceTreeResponse } from '../types/knowledge'
+import type { KnowledgePointNode, KnowledgeTreeResponse, KnowledgePointDetail, KnowledgeSourceSummary } from '../types/knowledge'
 import type { SourceDetailResponse, SourceListResponse, SourceStatusResponse, UploadResponse } from '../types/source'
 
 function invalidResponse(field: string): ApiError {
@@ -63,29 +63,31 @@ export function assertSourceDetailResponse(value: unknown): SourceDetailResponse
   }
 }
 
-function knowledgeNode(value: unknown): KnowledgePointNode {
-  const data = record(value, 'knowledge node')
-  return {
-    id: string(data.id, 'id'),
-    title: string(data.title, 'title'),
-    full_title: string(data.full_title, 'full_title'),
-    level: integer(data.level, 'level'),
-    children: array(data.children, 'children').map(knowledgeNode),
-  }
+function sourceSummary(value: unknown): KnowledgeSourceSummary | null {
+  if (value === null) return null
+  const data = record(value, 'source')
+  return { id: string(data.id, 'source.id'), name: string(data.name, 'source.name') }
 }
 
-export function assertSourceTreeResponse(value: unknown): SourceTreeResponse {
+function knowledgeNode(value: unknown): KnowledgePointNode {
+  const data = record(value, 'knowledge point')
+  if (data.node_type !== 'knowledge_point') throw invalidResponse('node_type')
+  return { id: string(data.id, 'id'), title: string(data.title, 'title'), full_title: string(data.full_title, 'full_title'), node_type: 'knowledge_point', object_key: string(data.object_key, 'object_key') }
+}
+
+export function assertKnowledgeTreeResponse(value: unknown): KnowledgeTreeResponse {
   const data = record(value, 'knowledge tree')
-  return {
-    sources: array(data.sources, 'sources').map((value) => {
-      const source = record(value, 'source tree')
-      return {
-        source_id: string(source.source_id, 'source_id'),
-        source_name: string(source.source_name, 'source_name'),
-        points: array(source.points, 'points').map(knowledgeNode),
-      }
-    }),
-  }
+  return { categories: array(data.categories, 'categories').map((value) => {
+    const category = record(value, 'category')
+    if (category.node_type !== 'category') throw invalidResponse('node_type')
+    return { id: string(category.id, 'id'), title: string(category.title, 'title'), full_title: string(category.full_title, 'full_title'), node_type: 'category', source: sourceSummary(category.source), knowledge_points: array(category.knowledge_points, 'knowledge_points').map(knowledgeNode) }
+  }) }
+}
+
+export function assertKnowledgePointDetail(value: unknown): KnowledgePointDetail {
+  const data = record(value, 'knowledge detail')
+  const category = record(data.category, 'category')
+  return { ...knowledgeNode(data), category: { id: string(category.id, 'category.id'), title: string(category.title, 'category.title') }, source: sourceSummary(data.source), content: string(data.content, 'content'), content_titles: array(data.content_titles, 'content_titles').map((value) => { const chapter = record(value, 'chapter'); return { chapter_key: string(chapter.chapter_key, 'chapter_key'), title: string(chapter.title, 'title'), level: integer(chapter.level, 'level'), path: array(chapter.path, 'path').map((item) => string(item, 'path')), order: integer(chapter.order, 'order') } }), created_at: string(data.created_at, 'created_at'), updated_at: string(data.updated_at, 'updated_at') }
 }
 
 export function assertSourceListResponse(value: unknown): SourceListResponse {

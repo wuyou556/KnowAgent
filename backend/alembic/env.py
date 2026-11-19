@@ -10,14 +10,12 @@ from app.database import Base
 from app.models.knowledge import (
     KnowledgeSource,
     KnowledgePoint,
+    KnowledgeChunk,
     KnowledgePointPrerequisite,
     UserKnowledgeState,
     ReviewSession,
     ReviewRecord,
     KnowledgeSupplement,
-)
-from app.models.task import (
-    KnowledgeEmbeddingTask,
 )
 from app.models.agent import AgentMessage, AgentSession
 
