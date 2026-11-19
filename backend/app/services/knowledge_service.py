@@ -6,9 +6,10 @@ from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
-from app.models.knowledge import KnowledgeSource
+from app.models.knowledge import KnowledgeSource, KnowledgePoint
 from app.crud.knowledge_point import (
     create_knowledge_point,
     get_knowledge_point_by_id,
@@ -26,6 +27,7 @@ from app.exceptions import (
     NotFoundError,
     StorageError,
     ValidationError,
+    ConflictError,
 )
 from app.schemas.knowledge_point import (
     CategoryTreeItem, KnowledgePointTreeItem, KnowledgeSourceSummary,
@@ -104,18 +106,27 @@ class KnowledgeService:
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
     # ---------- 内部工具 ----------
-    def _save_tree(self, source_id: UUID, parsed: ParsedKnowledge) -> list[str]:
-        """持久化 Category -> KnowledgePoint 结构，并返回生成的 object keys"""
-        created_object_keys: list[str] = []
+    def _save_tree(self, source_id: UUID, parsed: ParsedKnowledge, created_object_keys: list[str]) -> None:
+        """持久化分类与知识点，并记录需要在事务失败时清理的文件。"""
         for category in parsed.categories:
-            category_row = create_knowledge_point(
-                db=self.db,
-                source_id=source_id,
-                category_id=None,
-                node_type="category",
-                title=category.title,
-                full_title=category.title,
-            )
+            if category.category_id is not None:
+                category_row = self.db.get(KnowledgePoint, category.category_id)
+                if category_row is None or category_row.node_type != "category":
+                    raise ConflictError("目标分类不存在或已失效")
+            else:
+                existing = self.db.execute(
+                select(KnowledgePoint.id).where(
+                    KnowledgePoint.node_type == "category",
+                    func.lower(func.trim(KnowledgePoint.title))
+                    == func.lower(func.trim(category.title)),
+                )
+            ).first()
+                if existing:
+                    raise ConflictError("分类名称已存在，请选择已有分类")
+                category_row = create_knowledge_point(
+                    db=self.db, source_id=source_id, category_id=None,
+                    node_type="category", title=category.title, full_title=category.title,
+                )
             for point in category.knowledge_points:
                 point_id = uuid4()
                 content = point.content.strip()
@@ -125,12 +136,12 @@ class KnowledgeService:
                     point_id,
                     content_hash,
                 )
+                created_object_keys.append(object_key)
                 try:
                     self.storage.save_sync(object_key, content_bytes)
                 except OSError as exc:
                     raise StorageError("知识点 Markdown 文件存储失败") from exc
 
-                created_object_keys.append(object_key)
                 create_knowledge_point(
                     db=self.db,
                     id=point_id,
@@ -138,13 +149,12 @@ class KnowledgeService:
                     category_id=category_row.id,
                     node_type="knowledge_point",
                     title=point.title,
-                    full_title=f"{category.title}/{point.title}",
+                    full_title=f"{category_row.title}/{point.title}",
                     content=content,
                     content_titles=extract_content_titles(content),
                     object_key=object_key,
                 )
                 rebuild_knowledge_point_chunks(self.db, point_id)
-        return created_object_keys
         
     # ---------- 对外接口 ----------
 
@@ -208,7 +218,7 @@ class KnowledgeService:
         return source
 
     def confirm_source(self, source_id, parsed_input) -> KnowledgeSource:
-        source = self.db.get(KnowledgeSource, source_id)
+        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id).with_for_update()).scalar_one_or_none()
         if not source:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
@@ -216,17 +226,19 @@ class KnowledgeService:
         parsed = parsed_input if isinstance(parsed_input, ParsedKnowledge) else ParsedKnowledge.model_validate(parsed_input)
         created_object_keys: list[str] = []
         try:
-            created_object_keys = self._save_tree(source_id, parsed)
+            self._save_tree(source_id, parsed, created_object_keys)
             source.parse_status = "confirmed"
             source.parsed_result = None
             self.db.commit()
-        except Exception:
+        except Exception as exc:
             self.db.rollback()
             for object_key in created_object_keys:
                 try:
                     self.storage.delete_sync(object_key)
                 except OSError:
                     pass
+            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_knowledge_category_normalized_title":
+                raise ConflictError("分类名称已存在，请选择已有分类") from exc
             raise
         return source
 

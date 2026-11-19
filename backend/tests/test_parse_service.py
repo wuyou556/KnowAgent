@@ -45,7 +45,7 @@ class FakeParser:
         self.error = error
         self.received: str | None = None
 
-    async def parse_markdown(self, markdown_content: str) -> ParsedKnowledge:
+    async def parse_markdown(self, markdown_content: str, candidates=None) -> ParsedKnowledge:
         self.received = markdown_content
         if self.error is not None:
             raise self.error
@@ -57,6 +57,7 @@ def make_parsed(title: str = "作用域") -> ParsedKnowledge:
     return ParsedKnowledge(
         categories=[
             CategoryDraft(
+                category_id=None,
                 title=title,
                 knowledge_points=[
                     KnowledgePointDraft(

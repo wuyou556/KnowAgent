@@ -123,6 +123,7 @@ def test_confirm_persists_llm_markdown_object_key_and_titles(db):
     parsed = ParsedKnowledge(
         categories=[
             CategoryDraft(
+                category_id=None,
                 title="Python",
                 knowledge_points=[KnowledgePointDraft(title="异步编程", content=content)],
             )

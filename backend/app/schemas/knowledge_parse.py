@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -23,6 +25,7 @@ class CategoryDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    category_id: UUID | None
     title: str = Field(..., min_length=1, max_length=200)
     knowledge_points: list[KnowledgePointDraft] = Field(default_factory=list)
 

@@ -11,7 +11,6 @@ from app.models.knowledge import (
     KnowledgeSource,
     KnowledgePoint,
     KnowledgeChunk,
-    KnowledgePointPrerequisite,
     UserKnowledgeState,
     ReviewSession,
     ReviewRecord,

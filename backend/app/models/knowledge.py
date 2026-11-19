@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, Index, String, Text, Integer, SmallInteger, ForeignKey, CheckConstraint, UniqueConstraint, TIMESTAMP
+from sqlalchemy import text, Column, Index, String, Text, Integer, SmallInteger, ForeignKey, CheckConstraint, UniqueConstraint, TIMESTAMP
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from pgvector.sqlalchemy import Vector
 from app.database import Base
@@ -55,6 +55,7 @@ class KnowledgePoint(Base):
             "OR (node_type = 'knowledge_point' AND category_id IS NOT NULL AND content IS NOT NULL AND object_key IS NOT NULL)",
             name="ck_knowledge_point_shape",
         ),
+        Index("uq_knowledge_category_normalized_title", text("lower(regexp_replace(title, '^[[:space:]]+|[[:space:]]+$', '', 'g'))"), unique=True, postgresql_where=text("node_type = 'category'")),
         Index("idx_knowledge_point_node_type", "node_type"),
         Index("idx_knowledge_point_category_id", "category_id"),
     )
@@ -100,19 +101,6 @@ class KnowledgeChunk(Base):
             "chunk_index",
             name="uq_knowledge_chunk_point_chapter_index",
         ),
-    )
-
-
-class KnowledgePointPrerequisite(Base):
-    """知识点前置依赖表"""
-    __tablename__ = "knowledge_point_prerequisites"
-
-    knowledge_point_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
-    prerequisite_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_points.id", ondelete="CASCADE"), primary_key=True)
-    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-
-    __table_args__ = (
-        CheckConstraint("knowledge_point_id != prerequisite_id", name="no_self_reference"),
     )
 
 
