@@ -32,51 +32,87 @@
 
 ## 二、知识库工具
 
-### 2.1 search_knowledge_points 
+### 2.1 search_knowledge_points
 
-**职责：** 根据关键词搜索知识点，定位知识点 ID。
+**职责：** 根据名称关键词搜索知识点，定位 KnowledgePoint ID。
 
 - 输入：搜索关键词。
-- 输出：匹配的知识点 ID、名称、层级路径等基本信息。
+- 输出：匹配的知识点 ID、名称、完整层级名称 等基本信息。
+- 搜索范围：仅搜索 KnowledgePoint，不搜索 Category 节点和 Markdown 内部标题。
+- 不返回：知识正文、章节目录。
 - 不负责：向量检索和知识正文召回。
 
-### 2.2 retrieve_knowledge
+### 2.2 get_knowledge_outline
 
-**职责：** 根据用户问题进行向量检索，获取相关的最小知识点。
+**职责：** 根据知识点 ID 获取其 Markdown 内部章节目录，为 Agent 提供知识内容的结构索引。
 
-- 输入：用户问题。
-- 输出：相关知识点内容、相似度、父级路径等信息。
-- 检索粒度：已经完成切分和向量化的最小知识点。
-- 检索策略：先向量召回，再根据召回数量和相似度分布决定是否 Rerank。
-- Agent 根据检索结果决定是否需要进一步读取关联知识或详细内容。
-
-不重新设计知识切分和向量化流程。
+- 输入：知识点 ID。
+- 输出：章节的 `chapter_key`、标题、层级、路径及顺序。
+- 特殊入口：提供 `preamble`，用于定位 Markdown 中第一个标题之前的正文。
+- 数据来源：已经保存的 `content_titles`。
+- 不读取：Markdown 正文内容。
+- 不负责：知识点搜索和向量检索。
 
 ### 2.3 get_knowledge_content
 
-**职责：** 根据知识点 ID 精确读取详细讲解内容。
+**职责：** 根据知识点 ID 和章节标识，精确读取 Markdown 中指定章节的原始内容。
 
-- 输入：知识点 ID。
-- 输出：知识点详细内容及必要的层级信息。
-- 用途：Agent 在需要深入讲解时调用，不默认将所有详细内容加载到上下文。
+- 输入：知识点 ID、章节 `chapter_keys`，支持一次读取多个章节。
+- 输出：对应章节的原始 Markdown 内容，按照请求顺序返回。
+- 章节定位：通过 `chapter_key` 精确定位，不使用标题匹配。
+- 读取规则：选中父章节时，只读取父章节自身正文，不自动包含子章节。
+- 特殊入口：支持读取 `preamble`。
+- 异常处理：任一 `chapter_key` 不存在时明确报错，不回退到全文读取。
+- 不使用：`knowledge_chunks` 中的 Chunk 内容，避免重叠文本和分块边界影响原始 Markdown 读取。
 
-### 2.4 get_related_knowledge
-
-**职责：** 获取指定知识点的关联结构。
-
-- 输入：知识点 ID。
-- 输出：父级、子级、兄弟节点等关联知识点信息。
-- 用途：帮助 Agent 扩展知识范围、理解知识点之间的关系。
-
-### 2.5 知识库工具之间的职责边界
+### 2.4 知识库工具之间的职责边界
 
 | 工具 | 主要用途 |
 |---|---|
-| search_knowledge_points | 根据名称或关键词定位知识点 |
-| retrieve_knowledge | 根据语义检索相关知识内容 |
-| get_knowledge_content | 精确读取知识点详细内容 |
-| get_related_knowledge | 获取知识点之间的层级关系 |
+| search_knowledge_points | 根据名称关键词定位 KnowledgePoint |
+| get_knowledge_outline | 获取 KnowledgePoint 内部 Markdown 章节目录 |
+| get_knowledge_content | 根据 chapter_key 按需读取 Markdown 内容 |
 
+### 2.5 工具设计约束
+
+1. 首版仅注册上述三个知识库 Tool。
+2. 原 `get_related_knowledge` 从 Agent Tool 注册表中移除，不再提供父级、子级、兄弟节点查询。
+3. 原 `retrieve_knowledge` 暂不接入本轮工具体系，后续单独讨论 RAG Tool。
+4. 章节目录解析与正文定位必须复用同一套 Markdown 标题解析规则。
+5. `chapter_key` 必须能够唯一定位知识点内部的章节。
+6. 多章节读取必须先校验全部章节标识，全部合法后再返回内容。
+7. 不修改 HTTP API、前端、数据库及现有知识切分、向量化流程。
+8. 沿用现有 Tool 注册、参数校验和执行机制，优先复用已有 Service。
+
+### 2.6 典型调用流程
+
+```text
+用户提出知识问题
+        |
+        v
+search_knowledge_points
+        |
+        v
+定位 KnowledgePoint
+        |
+        v
+get_knowledge_outline
+        |
+        v
+获取 Markdown 章节目录
+        |
+        v
+Agent 判断需要读取的章节
+        |
+        v
+get_knowledge_content
+        |
+        v
+获取指定章节原始 Markdown
+        |
+        v
+Agent 组织回答
+```
 ---
 
 ## 三、用户记忆工具

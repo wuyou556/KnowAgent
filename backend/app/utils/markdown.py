@@ -71,40 +71,94 @@ def extract_content_titles(markdown: str) -> list[dict]:
 
 
 def extract_markdown_sections(markdown: str) -> list[dict]:
-    """Split headings into non-overlapping direct sections; keep any preamble."""
+    """Split Markdown into non-overlapping level-1/2 sections.
+
+    Level-1 headings define root sections.
+    Level-2 headings define section boundaries.
+    Level-3+ headings remain inside their parent section.
+    """
     lines = markdown.splitlines(keepends=True)
     starts = []
     fence_char = None
     fence_length = 0
     i = 0
+
     while i < len(lines):
         line = lines[i].rstrip("\r\n")
         fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+
         if fence:
             marker = fence.group(1)
             if fence_char is None:
                 fence_char, fence_length = marker[0], len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_length and not line[fence.end():].strip():
+            elif (
+                marker[0] == fence_char
+                and len(marker) >= fence_length
+                and not line[fence.end():].strip()
+            ):
                 fence_char = None
             i += 1
             continue
+
         if fence_char is None:
             match = _ATX_HEADING.match(line)
-            if match and _heading_title(match.group(2)):
-                starts.append(i)
-            elif i + 1 < len(lines) and line.strip() and _SETEXT_HEADING.match(lines[i + 1].rstrip("\r\n")):
-                starts.append(i)
+
+            if match:
+                level = len(match.group(1))
+                if level <= 2 and _heading_title(match.group(2)):
+                    starts.append(i)
+
+            elif (
+                i + 1 < len(lines)
+                and line.strip()
+                and _SETEXT_HEADING.match(lines[i + 1].rstrip("\r\n"))
+            ):
+                marker = lines[i + 1].strip()[0]
+                level = 1 if marker == "=" else 2
+                if level <= 2:
+                    starts.append(i)
                 i += 1
+
         i += 1
-    titles = extract_content_titles(markdown)
+
+    # 只保留一级和二级标题的元数据
+    titles = [
+        item
+        for item in extract_content_titles(markdown)
+        if item["level"] <= 2
+    ]
+
     if len(starts) != len(titles):
-        raise ValueError("Markdown 标题解析不一致，无法生成 Chunk")
-    result = []
+        raise ValueError("Markdown 标题解析不一致，无法生成 Section")
+
     if not starts:
-        return [{"chapter_key": "preamble", "title": "", "path": [], "markdown": markdown}] if markdown.strip() else []
+        return (
+            [{"chapter_key": "preamble", "title": "",
+              "path": [], "markdown": markdown}]
+            if markdown.strip()
+            else []
+        )
+
+    result = []
+
+    # 保留第一个一级/二级标题之前的正文
     if ''.join(lines[:starts[0]]).strip():
-        result.append({"chapter_key": "preamble", "title": "", "path": [], "markdown": ''.join(lines[:starts[0]])})
+        result.append({
+            "chapter_key": "preamble",
+            "title": "",
+            "path": [],
+            "markdown": ''.join(lines[:starts[0]])
+        })
+
+    # 按一级、二级标题切分
     for index, (start, title) in enumerate(zip(starts, titles)):
         end = starts[index + 1] if index + 1 < len(starts) else len(lines)
-        result.append({**title, "markdown": ''.join(lines[start:end])})
+
+        result.append({
+            **title,
+            "chapter_key": str(len(result) + 1),
+            "order": len(result) + 1,
+            "markdown": ''.join(lines[start:end])
+        })
+
     return result

@@ -51,10 +51,13 @@ def get_knowledge_point_list(db: Session) -> list[KnowledgePoint]:
 
 
 def search_knowledge_points(db: Session, keyword: str, limit: int):
-    """按标题进行字面包含匹配，保留旧 Tool 的字段契约。"""
+    """按标题字面匹配知识点，不包含分类。"""
     stmt = (
         select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.full_title)
-        .where(KnowledgePoint.title.icontains(keyword, autoescape=True))
+        .where(
+            KnowledgePoint.node_type == "knowledge_point",
+            KnowledgePoint.title.icontains(keyword, autoescape=True),
+        )
         .order_by(KnowledgePoint.full_title, KnowledgePoint.id)
         .limit(limit)
     )

@@ -11,16 +11,15 @@ from sqlalchemy.exc import IntegrityError
 from app.models.knowledge import KnowledgeSource
 from app.crud.knowledge_point import (
     create_knowledge_point,
-    get_knowledge_point_content,
+    get_knowledge_point_by_id,
     get_knowledge_point_detail,
     get_knowledge_point_list,
-    get_knowledge_point_relations,
     search_knowledge_points,
 )
 from app.crud.source import get_source_list, get_source_page
 from app.config import get_settings
 from app.schemas.knowledge_parse import ParsedKnowledge
-from app.utils.markdown import extract_content_titles
+from app.utils.markdown import extract_content_titles, extract_markdown_sections
 from app.services.chunk_service import rebuild_knowledge_point_chunks
 from app.exceptions import (
     DuplicateError,
@@ -31,8 +30,7 @@ from app.exceptions import (
 from app.schemas.knowledge_point import (
     CategoryTreeItem, KnowledgePointTreeItem, KnowledgeSourceSummary,
     KnowledgeTreeResponse,
-    KnowledgePointContentResult, KnowledgePointSearchItem, KnowledgePointSearchResult,
-    KnowledgePointSummary, RelatedKnowledgeResult,
+    KnowledgePointSearchItem, KnowledgePointSearchResult,
     KnowledgePointCategorySummary, KnowledgePointDetailResult,
 )
 from app.schemas.source import SourceListItem, SourceListResponse
@@ -251,40 +249,54 @@ class KnowledgeService:
             for row in rows
         ])
 
-    def get_knowledge_content(self, kp_id) -> KnowledgePointContentResult:
-        row = get_knowledge_point_content(self.db, kp_id)
-        if row is None:
+    def _get_tool_sections(self, kp_id):
+        """读取知识点并校验目录与正文，避免章节键指向错误内容。"""
+        point = get_knowledge_point_by_id(self.db, kp_id)
+        if point is None or point.node_type != "knowledge_point":
             raise NotFoundError(f"知识点不存在：{kp_id}")
-        return KnowledgePointContentResult(
-            id=row.id,
-            name=row.title,
-            full_title=row.full_title,
-            node_type=row.node_type,
-            content=row.content,
-            object_key=row.object_key,
-        )
+        try:
+            sections = extract_markdown_sections(point.content or "")
+        except ValueError:
+            raise ValidationError("知识点 Markdown 目录无法解析") from None
+        titles = point.content_titles or []
+        actual = [{k: section[k] for k in ("chapter_key", "title", "level", "path", "order")}
+                  for section in sections if section["chapter_key"] != "preamble"]
+        if titles != actual:
+            raise ValidationError("知识点目录与 Markdown 内容不一致，请先更新知识点")
+        # Section splitting and title extraction must agree on each heading, not
+        # just their count; malformed/ambiguous fences must never misroute text.
+        for section in sections:
+            if section["chapter_key"] == "preamble":
+                continue
+            section_titles = extract_content_titles(section["markdown"])
+            if not section_titles or any(
+                section_titles[0][field] != section[field] for field in ("title", "level")
+            ):
+                raise ValidationError("知识点 Markdown 目录无法解析")
+        return point, sections
 
-    def get_related_knowledge(self, kp_id) -> RelatedKnowledgeResult:
-        rows = get_knowledge_point_relations(self.db, kp_id)
-        if rows is None:
-            raise NotFoundError(f"知识点不存在：{kp_id}")
+    def get_knowledge_outline(self, kp_id) -> dict:
+        point, sections = self._get_tool_sections(kp_id)
+        chapters = []
+        for section in sections:
+            if section["chapter_key"] == "preamble":
+                chapters.append({"chapter_key": "preamble", "title": "前言", "level": 0, "path": [], "order": 0})
+            else:
+                chapters.append({k: section[k] for k in ("chapter_key", "title", "level", "path", "order")})
+        return {"id": point.id, "name": point.title, "full_title": point.full_title,
+                "object_key": point.object_key, "chapters": chapters}
 
-        target, parent, children, siblings = rows
-
-        def to_summary(row) -> KnowledgePointSummary:
-            return KnowledgePointSummary(
-                id=row.id,
-                name=row.title,
-                full_title=row.full_title,
-                node_type=row.node_type,
-            )
-
-        return RelatedKnowledgeResult(
-            knowledge_point=to_summary(target),
-            parent=to_summary(parent) if parent is not None else None,
-            children=[to_summary(row) for row in children],
-            siblings=[to_summary(row) for row in siblings],
-        )
+    def get_knowledge_content(self, kp_id, chapter_keys: list[str]) -> dict:
+        point, sections = self._get_tool_sections(kp_id)
+        by_key = {section["chapter_key"]: section for section in sections}
+        missing = [key for key in chapter_keys if key not in by_key]
+        if missing:
+            raise ValidationError(f"章节不存在：{', '.join(missing)}")
+        return {"id": point.id, "name": point.title, "full_title": point.full_title,
+                "object_key": point.object_key,
+                "chapters": [{"chapter_key": key, "title": by_key[key]["title"] or "前言",
+                              "path": by_key[key]["path"], "content": by_key[key]["markdown"]}
+                             for key in chapter_keys]}
 
     def get_category_tree(self) -> KnowledgeTreeResponse:
         points = get_knowledge_point_list(self.db)

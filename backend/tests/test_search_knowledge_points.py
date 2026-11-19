@@ -22,7 +22,7 @@ from tests.agent_fakes import make_llm
 def search_db(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE knowledge_points (id CHAR(32) PRIMARY KEY, title VARCHAR(200) NOT NULL, full_title VARCHAR(500) NOT NULL)"))
+        connection.execute(text("CREATE TABLE knowledge_points (id CHAR(32) PRIMARY KEY, title VARCHAR(200) NOT NULL, full_title VARCHAR(500) NOT NULL, node_type VARCHAR(30) NOT NULL, object_key VARCHAR(500))"))
     sessions = sessionmaker(bind=engine)
     monkeypatch.setattr("app.tools.knowledge.tools.SessionLocal", sessions)
     yield sessions
@@ -32,8 +32,8 @@ def search_db(monkeypatch):
 def add_point(sessions, title, full_title=None):
     point_id = uuid4()
     with sessions.begin() as db:
-        db.execute(text("INSERT INTO knowledge_points (id, title, full_title) VALUES (:id, :title, :full_title)"),
-                   {"id": point_id.hex, "title": title, "full_title": full_title or title})
+        db.execute(text("INSERT INTO knowledge_points (id, title, full_title, node_type, object_key) VALUES (:id, :title, :full_title, :node_type, :object_key)"),
+                   {"id": point_id.hex, "title": title, "full_title": full_title or title, "node_type": "knowledge_point", "object_key": f"points/{point_id}.md"})
     return point_id
 
 
@@ -48,7 +48,7 @@ def test_search_returns_structured_fields_and_empty_results(search_db):
     result = execute({"keyword": "  python  "})
     assert result.ok
     assert json.loads(result.content) == {"items": [{
-        "id": str(point_id), "name": "Python 基础", "full_title": "编程 / Python 基础"
+        "id": str(point_id), "name": "Python 基础", "full_title": "编程 / Python 基础", "object_key": f"points/{point_id}.md"
     }]}
     assert json.loads(execute({"keyword": "不存在"}).content) == {"items": []}
 
@@ -116,7 +116,7 @@ def test_agent_calls_registered_tool_and_receives_json(search_db):
     graph = build_graph(llm, registry)
     state = asyncio.run(graph.ainvoke({"messages": [HumanMessage("搜索代数")], "session_id": "s1"}))
     message = next(m for m in state["messages"] if isinstance(m, ToolMessage))
-    assert json.loads(message.content) == {"items": [{"id": str(point_id), "name": "线性代数", "full_title": "数学 / 线性代数"}]}
+    assert json.loads(message.content) == {"items": [{"id": str(point_id), "name": "线性代数", "full_title": "数学 / 线性代数", "object_key": f"points/{point_id}.md"}]}
     assert message.status == "success"
     assert any(tool["function"]["name"] == "search_knowledge_points" for tool in llm.bound_tools)
 
@@ -214,6 +214,15 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
     assert captured["checkpointer"] is checkpointer
     assert captured["registry"].names() == [
         "get_knowledge_content",
-        "get_related_knowledge",
+        "get_knowledge_outline",
         "search_knowledge_points",
     ]
+
+
+def test_search_excludes_matching_categories(search_db):
+    point_id = add_point(search_db, "Python 知识点")
+    with search_db.begin() as db:
+        db.execute(text("INSERT INTO knowledge_points (id, title, full_title, node_type) VALUES (:id, :title, :title, 'category')"),
+                   {"id": uuid4().hex, "title": "Python 分类"})
+    items = json.loads(execute({"keyword": "Python"}).content)["items"]
+    assert [item["id"] for item in items] == [str(point_id)]

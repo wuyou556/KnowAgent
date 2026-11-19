@@ -1,0 +1,143 @@
+import asyncio
+import json
+from contextlib import nullcontext
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from sqlalchemy.exc import OperationalError
+
+from app.agent.graph import build_graph
+from app.tools.executor import ToolExecutor
+from app.tools.knowledge.tools import register_knowledge_tools
+from app.tools.registry import ToolRegistry
+from app.utils.markdown import extract_content_titles
+from tests.agent_fakes import make_llm
+
+
+@pytest.fixture
+def point(monkeypatch):
+    content = "前言内容\n\n# 同名\n父章节\n\n## 子章节\n子章节内容\n```python\n# 不是标题\n```\n\n# 同名\n另一个章节\n"
+    point = SimpleNamespace(id=uuid4(), title="主题", full_title="分类/主题", node_type="knowledge_point",
+                            content=content, content_titles=extract_content_titles(content), object_key="points/a.md")
+    monkeypatch.setattr("app.services.knowledge_service.get_knowledge_point_by_id", lambda db, id: point if id == point.id else None)
+    monkeypatch.setattr("app.tools.knowledge.tools.SessionLocal", lambda: nullcontext(object()))
+    return point
+
+
+def execute(name, args):
+    registry = ToolRegistry()
+    register_knowledge_tools(registry)
+    return asyncio.run(ToolExecutor(registry, backoff_base=0).execute(name, args))
+
+
+def test_outline_and_content_are_keyed_and_non_overlapping(point):
+    args = {"knowledge_point_id": str(point.id)}
+    result = execute("get_knowledge_outline", args)
+    assert result.ok
+    outline = json.loads(result.content)
+    assert outline["object_key"] == point.object_key
+    assert [c["chapter_key"] for c in outline["chapters"]] == ["preamble", "1", "2", "3"]
+    assert [c["path"] for c in outline["chapters"]] == [[], ["同名"], ["同名", "子章节"], ["同名"]]
+    assert "父章节" not in result.content
+    result = execute("get_knowledge_content", {**args, "chapter_keys": ["3", "preamble", "1", "2"]})
+    assert result.ok
+    chapters = json.loads(result.content)["chapters"]
+    assert [c["chapter_key"] for c in chapters] == ["3", "preamble", "1", "2"]
+    assert chapters[0]["content"] == "# 同名\n另一个章节\n"
+    assert chapters[1]["content"] == "前言内容\n\n"
+    assert chapters[2]["content"] == "# 同名\n父章节\n\n"
+    assert "# 不是标题" in chapters[3]["content"]
+
+
+def test_no_heading_is_accessible_as_preamble(point):
+    point.content = "没有标题的内容\n"
+    point.content_titles = []
+    args = {"knowledge_point_id": str(point.id)}
+    outline = json.loads(execute("get_knowledge_outline", args).content)
+    assert [c["chapter_key"] for c in outline["chapters"]] == ["preamble"]
+    result = execute("get_knowledge_content", {**args, "chapter_keys": ["preamble"]})
+    assert json.loads(result.content)["chapters"][0]["content"] == point.content
+
+
+def test_invalid_requests_and_missing_nodes(point):
+    args = {"knowledge_point_id": str(point.id)}
+    for chapters in ([], [""], ["1", "missing"]):
+        result = execute("get_knowledge_content", {**args, "chapter_keys": chapters})
+        assert not result.ok
+        assert result.content == ""
+    assert not execute("get_knowledge_content", args).ok
+    assert not execute("get_knowledge_outline", {**args, "extra": 1}).ok
+    assert not execute("get_knowledge_outline", {"knowledge_point_id": str(uuid4())}).ok
+    point.node_type = "category"
+    assert not execute("get_knowledge_outline", args).ok
+
+
+def test_inconsistent_outline_is_not_silently_used(point):
+    point.content_titles[0]["title"] = "过期标题"
+    for name, extra in [("get_knowledge_outline", {}), ("get_knowledge_content", {"chapter_keys": ["1"]})]:
+        result = execute(name, {"knowledge_point_id": str(point.id), **extra})
+        assert not result.ok
+        assert "不一致" in result.error
+
+
+def test_database_errors_are_sanitized(monkeypatch, point):
+    def fail(*args):
+        raise OperationalError("SELECT secret", {}, Exception("private details"))
+    monkeypatch.setattr("app.services.knowledge_service.get_knowledge_point_by_id", fail)
+    for name, extra in [("get_knowledge_outline", {}), ("get_knowledge_content", {"chapter_keys": ["1"]})]:
+        result = execute(name, {"knowledge_point_id": str(point.id), **extra})
+        assert not result.ok
+        assert "暂时不可用" in result.error
+        assert "secret" not in result.error
+
+
+def test_graph_executes_outline_and_section_tools(point):
+    registry = ToolRegistry()
+    register_knowledge_tools(registry)
+    llm = make_llm([
+        AIMessage(content="", tool_calls=[{"name": "get_knowledge_outline", "args": {"knowledge_point_id": str(point.id)}, "id": "outline"}]),
+        AIMessage(content="", tool_calls=[{"name": "get_knowledge_content", "args": {"knowledge_point_id": str(point.id), "chapter_keys": ["2"]}, "id": "content"}]),
+        AIMessage(content="完成"),
+    ])
+    state = asyncio.run(build_graph(llm, registry).ainvoke({"messages": [HumanMessage("讲解子章节")], "session_id": "test"}))
+    messages = [m for m in state["messages"] if isinstance(m, ToolMessage)]
+    assert [m.status for m in messages] == ["success", "success"]
+    assert json.loads(messages[0].content)["chapters"][2]["chapter_key"] == "2"
+    assert "子章节内容" in json.loads(messages[1].content)["chapters"][0]["content"]
+    assert registry.get("get_related_knowledge") is None
+
+@pytest.mark.postgres
+def test_real_postgres_section_reads_are_scoped_to_the_transaction():
+    from sqlalchemy.orm import Session
+    from app.database import engine
+    from app.models.knowledge import KnowledgePoint
+    from app.services.knowledge_service import KnowledgeService
+
+    content = "引言\n\n# 标题\n正文\n\n## 小节\n子正文\n"
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            with Session(bind=connection) as db:
+                category = KnowledgePoint(id=uuid4(), node_type="category", title="测试", full_title="测试")
+                db.add(category)
+                db.flush()
+                point = KnowledgePoint(id=uuid4(), category_id=category.id, node_type="knowledge_point",
+                                       title="正文", full_title="测试/正文", content=content,
+                                       content_titles=extract_content_titles(content), object_key="test/body.md")
+                db.add(point)
+                db.flush()
+                service = KnowledgeService(db)
+                assert [c["chapter_key"] for c in service.get_knowledge_outline(point.id)["chapters"]] == ["preamble", "1", "2"]
+                assert service.get_knowledge_content(point.id, ["1"])["chapters"][0]["content"] == "# 标题\n正文\n\n"
+        finally:
+            transaction.rollback()
+
+
+def test_ambiguous_fences_do_not_return_mismatched_section(point):
+    point.content = "````python\n```\n# 错误标题\n```\n````\n# 正确标题\n正文\n"
+    point.content_titles = extract_content_titles(point.content)
+    result = execute("get_knowledge_content", {"knowledge_point_id": str(point.id), "chapter_keys": ["1"]})
+    assert not result.ok
+    assert result.content == ""

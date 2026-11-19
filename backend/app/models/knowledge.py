@@ -61,7 +61,6 @@ class KnowledgePoint(Base):
 
 
 class KnowledgeChunk(Base):
-    """RAG Chunk 预留表；本阶段不生成 Chunk 或 Embedding。"""
     __tablename__ = "knowledge_chunks"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
