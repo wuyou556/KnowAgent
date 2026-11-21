@@ -111,7 +111,8 @@ def test_executor_exception_returns_error_result():
     result = _run(ToolExecutor(registry).execute("echo", {"text": "x"}))
 
     assert not result.ok
-    assert "boom" in result.error
+    assert result.error == "工具暂时不可用，请稍后重试。"
+    assert "boom" not in result.error
 
 
 def test_timeout_returns_error():

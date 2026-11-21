@@ -1,3 +1,5 @@
+"""工具参数校验、执行、重试及异常处理。"""
+
 import asyncio
 import inspect
 import json
@@ -7,82 +9,98 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from app.tools.schemas import ToolResult
+from app.exceptions import ConflictError, KnowAgentError, NotFoundError
+from app.exceptions import ValidationError as BusinessValidationError
 from app.tools.registry import ToolRegistry
-from app.exceptions import KnowAgentError
+from app.tools.schemas import ToolResult
 
 logger = logging.getLogger(__name__)
+
 
 class ToolExecutor:
     def __init__(self, registry: ToolRegistry, max_retries: int = 2, backoff_base: float = 0.5):
         self._registry = registry
         self._max_retries = max_retries
-        self._backoff_base = backoff_base  # 测试传 0 跳过等待
+        self._backoff_base = backoff_base
 
     async def execute(self, name: str, args: dict) -> ToolResult:
         start = time.perf_counter()
-
-        # 工具不存在
         spec = self._registry.get(name)
         if spec is None:
             available = ", ".join(self._registry.names()) or "无"
             return self._fail(start, name, f"工具 {name} 不存在。可用工具：{available}")
-        
-        # 参数校验
+
         try:
             validated = spec.args_schema.model_validate(args)
-        except ValidationError as e:
-            detail = "; ".join(
-                f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}"
-                for err in e.errors()
-            )
-            return self._fail(start, name, f"参数校验失败：{detail}")
+        except ValidationError as exc:
+            # 字段名只采用已声明的字段，不能将额外字段名或自定义错误原文返回模型。
+            fields = spec.args_schema.model_fields
+            details = []
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+                loc = error["loc"] # 错误参数
+                field = loc[0] if loc and isinstance(loc[0], str) and loc[0] in fields else None
+                reason = "缺少必填项" if error["type"] == "missing" else "参数不符合要求"
+                detail = f"{field}: {reason}" if field else reason
+                if detail not in details:
+                    details.append(detail)
+            return self._fail(start, name, f"参数校验失败：{'; '.join(details) or '参数不符合要求'}")
+        except Exception:
+            logger.exception("工具参数校验发生未预期异常：工具=%s", name)
+            return self._fail(start, name, "工具暂时不可用，请稍后重试。")
 
-        # 执行+重试
-        last_error: str | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                # 超时后 wait_for 只是不再等待，线程池里的同步函数不会被终止，
-                # 同步工具内部需自带超时（如 HTTP 请求的 timeout 参数）
+                # 同步函数超时后仍可能在线程中运行；只有重复执行安全的工具才能开启重试。
                 result = await asyncio.wait_for(
-                    self._run_executor(spec.executor, validated),
-                    timeout=spec.timeout,
+                    self._run_executor(spec.executor, validated), timeout=spec.timeout
                 )
                 content = self._to_content(result)
                 duration = int((time.perf_counter() - start) * 1000)
-                logger.info(
-                    "tool=%s status=ok duration_ms=%d",
-                    name,
-                    duration,
-                )
+                logger.info("工具执行成功：工具=%s，耗时毫秒=%d", name, duration)
                 return ToolResult(ok=True, content=content, duration_ms=duration)
-            except Exception as e:
-                if isinstance(e, TimeoutError):
-                    last_error = f"执行超时（>{spec.timeout}s）"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                retryable = self._is_retryable(exc, spec.retryable)
+                if retryable and attempt < self._max_retries:
+                    logger.warning(
+                        "工具执行失败，准备重试：工具=%s，次数=%d，异常类型=%s",
+                        name, attempt + 1, type(exc).__name__,
+                    )
+                    await asyncio.sleep(self._backoff_base * (2 ** attempt))
+                    continue
+                if isinstance(exc, TimeoutError):
+                    error = "工具执行超时，请稍后重试。"
+                elif isinstance(exc, KnowAgentError):
+                    logger.warning(
+                        "工具业务异常：工具=%s，异常类型=%s，错误码=%s",
+                        name, type(exc).__name__, exc.code,
+                    )
+                    error = self._business_error_message(exc)
                 else:
-                    last_error = f"{type(e).__name__}: {e}"
-                retryable = self._is_retryable(e, spec.retryable)
-                if not retryable or attempt >= self._max_retries:
-                    break
-                backoff = self._backoff_base * (2**attempt)
-                logger.warning(
-                    "tool=%s status=retry attempt=%d error=%s",
-                    name,
-                    attempt + 1,
-                    last_error,
-                )
-                await asyncio.sleep(backoff)
+                    logger.exception("工具执行发生未预期异常：工具=%s，异常类型=%s", name, type(exc).__name__)
+                    error = "工具暂时不可用，请稍后重试。"
+                return self._fail(start, name, error)
 
-        return self._fail(start, name, last_error or "未知错误")
+        return self._fail(start, name, "工具暂时不可用，请稍后重试。")
 
+    @staticmethod
+    def _business_error_message(exc: KnowAgentError) -> str:
+        # 仅使用固定文案，不将业务异常中可能包含的用户输入或内部信息返回模型。
+        if isinstance(exc, NotFoundError):
+            return "请求的资源不存在。"
+        if isinstance(exc, BusinessValidationError):
+            return "请求不符合业务要求，请检查参数或资源状态。"
+        if isinstance(exc, ConflictError):
+            return "请求与当前资源状态冲突。"
+        return "工具业务处理失败，请稍后重试。"
 
-    # 内部辅助函数
     async def _run_executor(self, executor: Any, validated: Any) -> Any:
-        """支持同步和异步 executor。同步的在默认线程池中跑，避免阻塞事件循环。"""
+        """同步工具在线程池中执行，避免阻塞事件循环。"""
         if inspect.iscoroutinefunction(executor):
             return await executor(validated)
         return await asyncio.to_thread(executor, validated)
-    
+
     def _is_retryable(self, exc: Exception, spec_retryable: bool) -> bool:
         if not spec_retryable:
             return False
@@ -91,20 +109,15 @@ class ToolExecutor:
         if isinstance(exc, KnowAgentError):
             return exc.retryable
         return False
-    
+
     def _to_content(self, result: Any) -> str:
         if isinstance(result, str):
             return result
         if isinstance(result, BaseModel):
             return result.model_dump_json()
         return json.dumps(result, ensure_ascii=False, default=str)
-    
+
     def _fail(self, start: float, name: str, error: str) -> ToolResult:
         duration = int((time.perf_counter() - start) * 1000)
-        logger.info(
-            "tool=%s status=error duration_ms=%d error=%s",
-            name,
-            duration,
-            error,
-        )
+        logger.info("工具执行失败：工具=%s，耗时毫秒=%d", name, duration)
         return ToolResult(ok=False, content="", duration_ms=duration, error=error)

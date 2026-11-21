@@ -1,18 +1,14 @@
-"""Knowledge-domain Agent tools."""
+"""知识领域的智能体工具。"""
 
-import logging
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
 from app.services.knowledge_service import KnowledgeService
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
-
-logger = logging.getLogger(__name__)
 
 
 class SearchKnowledgePointsArgs(BaseModel):
@@ -37,12 +33,8 @@ class KnowledgeContentArgs(KnowledgePointIdArgs):
 
 
 def search_knowledge_points(args: SearchKnowledgePointsArgs):
-    try:
-        with SessionLocal() as db:
-            return KnowledgeService(db).search_knowledge_points(args.keyword)
-    except SQLAlchemyError:
-        logger.exception("知识点搜索数据库查询失败")
-        raise RuntimeError("知识点搜索暂时不可用，请稍后重试") from None
+    with SessionLocal() as db:
+        return KnowledgeService(db).search_knowledge_points(args.keyword)
 
 
 def make_search_knowledge_points_tool() -> ToolSpec:
@@ -57,12 +49,8 @@ def make_search_knowledge_points_tool() -> ToolSpec:
 
 
 def get_knowledge_outline(args: KnowledgePointIdArgs):
-    try:
-        with SessionLocal() as db:
-            return KnowledgeService(db).get_knowledge_outline(args.knowledge_point_id)
-    except SQLAlchemyError:
-        logger.exception("知识点目录查询数据库查询失败")
-        raise RuntimeError("知识点目录暂时不可用，请稍后重试") from None
+    with SessionLocal() as db:
+        return KnowledgeService(db).get_knowledge_outline(args.knowledge_point_id)
 
 
 def make_get_knowledge_outline_tool() -> ToolSpec:
@@ -77,12 +65,8 @@ def make_get_knowledge_outline_tool() -> ToolSpec:
 
 
 def get_knowledge_content(args: KnowledgeContentArgs):
-    try:
-        with SessionLocal() as db:
-            return KnowledgeService(db).get_knowledge_content(args.knowledge_point_id, args.chapter_keys)
-    except SQLAlchemyError:
-        logger.exception("知识点内容查询数据库查询失败")
-        raise RuntimeError("知识点内容暂时不可用，请稍后重试") from None
+    with SessionLocal() as db:
+        return KnowledgeService(db).get_knowledge_content(args.knowledge_point_id, args.chapter_keys)
 
 
 def make_get_knowledge_content_tool() -> ToolSpec:
@@ -97,7 +81,7 @@ def make_get_knowledge_content_tool() -> ToolSpec:
 
 
 def register_knowledge_tools(registry: ToolRegistry) -> None:
-    """Register all knowledge-domain tools in the shared application registry."""
+    """将知识工具注册到共享工具注册表。"""
     registry.register(make_search_knowledge_points_tool())
     registry.register(make_get_knowledge_content_tool())
     registry.register(make_get_knowledge_outline_tool())

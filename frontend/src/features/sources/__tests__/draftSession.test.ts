@@ -17,7 +17,8 @@ const status = (): SourceStatusResponse => ({
   parse_error: null,
 })
 const parsedDraft = {
-  categories: [{ title: '章', knowledge_points: [{ title: '点', content: '内容' }] }],
+  parse_method: 'heading_classification', fallback_reason: null,
+  categories: [{ category_id: null, title: '章', knowledge_points: [{ title: '点', content: '内容' }] }],
 }
 
 function mockApi(overrides: Partial<Record<keyof DraftApi, unknown>> = {}) {
@@ -50,6 +51,16 @@ describe('draft session', () => {
     await session.checkStatus()
     expect(session.needsStatusCheck.value).toBe(false)
     expect(session.canWrite.value).toBe(true)
+    session.dispose()
+  })
+
+  it('submits the selected category id and retains no display-only metadata', async () => {
+    const api = mockApi({ confirm: vi.fn().mockResolvedValue({ ...status(), parse_status: 'confirmed' }) })
+    const session = createDraftSession('source-1', api)
+    await session.load()
+    session.draft.value!.categories[0]!.categoryId = 'cat-1'
+    expect(await session.submit('confirm')).toBe(true)
+    expect(api.confirm).toHaveBeenCalledWith('source-1', { categories: [{ category_id: 'cat-1', title: '章', knowledge_points: [{ title: '点', content: '内容' }] }] }, expect.anything())
     session.dispose()
   })
 

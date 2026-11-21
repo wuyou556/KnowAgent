@@ -79,7 +79,7 @@ def test_inconsistent_outline_is_not_silently_used(point):
     for name, extra in [("get_knowledge_outline", {}), ("get_knowledge_content", {"chapter_keys": ["1"]})]:
         result = execute(name, {"knowledge_point_id": str(point.id), **extra})
         assert not result.ok
-        assert "不一致" in result.error
+        assert "请求不符合业务要求" in result.error
 
 
 def test_database_errors_are_sanitized(monkeypatch, point):

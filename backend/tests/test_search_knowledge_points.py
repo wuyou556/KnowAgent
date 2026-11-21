@@ -215,6 +215,8 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
     assert captured["registry"].names() == [
         "get_knowledge_content",
         "get_knowledge_outline",
+        "get_user_context",
+        "get_user_context_category",
         "search_knowledge_points",
     ]
 

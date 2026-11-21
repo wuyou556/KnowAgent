@@ -19,9 +19,12 @@ function array(value: unknown, path: string): unknown[] {
 }
 export function parseParsedDraft(value: unknown): ParsedDraft {
   const data = record(value, 'parsed_result')
-  return { categories: array(data.categories, 'categories').map((value, i) => {
+  if (data.parse_method !== 'heading_classification' && data.parse_method !== 'full_text_fallback') throw new DraftValidationError('解析方式无效', 'parse_method')
+  if (data.fallback_reason !== null && typeof data.fallback_reason !== 'string') throw new DraftValidationError('必须是字符串或 null', 'fallback_reason')
+  return { parse_method: data.parse_method, fallback_reason: data.fallback_reason, categories: array(data.categories, 'categories').map((value, i) => {
     const category = record(value, `categories[${i}]`)
-    return { title: string(category.title, `categories[${i}].title`), knowledge_points: array(category.knowledge_points ?? [], `categories[${i}].knowledge_points`).map((value, j) => {
+    if (category.category_id !== null && (typeof category.category_id !== 'string' || !category.category_id)) throw new DraftValidationError('必须是非空字符串或 null', `categories[${i}].category_id`)
+    return { category_id: category.category_id, title: string(category.title, `categories[${i}].title`), knowledge_points: array(category.knowledge_points ?? [], `categories[${i}].knowledge_points`).map((value, j) => {
       const point = record(value, `categories[${i}].knowledge_points[${j}]`)
       return { title: string(point.title, `categories[${i}].knowledge_points[${j}].title`), content: string(point.content, `categories[${i}].knowledge_points[${j}].content`) }
     }) }
@@ -30,9 +33,9 @@ export function parseParsedDraft(value: unknown): ParsedDraft {
 let nextUiId = 0
 export function createDraftUiKey(): string { nextUiId += 1; return `draft-node-${nextUiId}` }
 export function toEditableDraft(draft: ParsedDraft): EditableDraft {
-  return { categories: draft.categories.map((category) => ({ uiKey: createDraftUiKey(), title: category.title, knowledgePoints: category.knowledge_points.map((point) => ({ uiKey: createDraftUiKey(), title: point.title, content: point.content })) })) }
+  return { parseMethod: draft.parse_method, fallbackReason: draft.fallback_reason, categories: draft.categories.map((category) => ({ uiKey: createDraftUiKey(), categoryId: category.category_id, title: category.title, knowledgePoints: category.knowledge_points.map((point) => ({ uiKey: createDraftUiKey(), title: point.title, content: point.content })) })) }
 }
 export function adaptParsedResult(value: unknown): EditableDraft | null { return value === null ? null : toEditableDraft(parseParsedDraft(value)) }
 export function toConfirmRequest(draft: EditableDraft): ConfirmRequest {
-  return { categories: draft.categories.map((category, i) => ({ title: string(category.title, `categories[${i}].title`), knowledge_points: category.knowledgePoints.map((point, j) => ({ title: string(point.title, `categories[${i}].knowledge_points[${j}].title`), content: string(point.content, `categories[${i}].knowledge_points[${j}].content`) })) })) }
+  return { categories: draft.categories.map((category, i) => ({ category_id: category.categoryId, title: string(category.title, `categories[${i}].title`), knowledge_points: category.knowledgePoints.map((point, j) => ({ title: string(point.title, `categories[${i}].knowledge_points[${j}].title`), content: string(point.content, `categories[${i}].knowledge_points[${j}].content`) })) })) }
 }

@@ -189,7 +189,8 @@ def test_errors_flow_through_executor_without_retry(failure_site):
     result, events = _run(graph)
     message = _tool_messages(result)[0]
     assert message.status == "error"
-    assert f"RuntimeError: {failure_site} failed" in message.content
+    assert "工具暂时不可用" in message.content
+    assert f"{failure_site} failed" not in message.content
     assert failures == [failure_site]
     assert len(trace) == (0 if failure_site == "input" else 2)
     assert message in llm.calls[-1]

@@ -268,3 +268,7 @@
 .app-shell__body { margin-left: 236px; }
 @media (max-width: 860px) { .app-shell__body { margin-left: 220px; } }
 @media (max-width: 680px) { .app-shell__body { margin-left: 0; } }
+.draft-category-refresh { margin-top: 16px; display: flex; justify-content: flex-end; }
+.draft-major__header { align-items: flex-start; }
+.draft-major__header .draft-field + .draft-field { margin-top: 10px; }
+.draft-input[readonly] { color: var(--color-muted); background: #f4f6f5; }
