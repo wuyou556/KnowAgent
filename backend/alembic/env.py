@@ -9,12 +9,9 @@ from alembic import context
 from app.database import Base
 from app.models.knowledge import (
     KnowledgeSource,
+    Category,
     KnowledgePoint,
     KnowledgeChunk,
-    UserKnowledgeState,
-    ReviewSession,
-    ReviewRecord,
-    KnowledgeSupplement,
 )
 from app.models.agent import AgentMessage, AgentSession
 from app.models.user_memory import UserMemory

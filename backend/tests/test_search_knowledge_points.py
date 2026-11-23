@@ -22,7 +22,7 @@ from tests.agent_fakes import make_llm
 def search_db(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE knowledge_points (id CHAR(32) PRIMARY KEY, title VARCHAR(200) NOT NULL, full_title VARCHAR(500) NOT NULL, node_type VARCHAR(30) NOT NULL, object_key VARCHAR(500))"))
+        connection.execute(text("CREATE TABLE knowledge_points (id CHAR(32) PRIMARY KEY, title VARCHAR(200) NOT NULL, full_title VARCHAR(500) NOT NULL, object_key VARCHAR(500))"))
     sessions = sessionmaker(bind=engine)
     monkeypatch.setattr("app.tools.knowledge.tools.SessionLocal", sessions)
     yield sessions
@@ -32,8 +32,8 @@ def search_db(monkeypatch):
 def add_point(sessions, title, full_title=None):
     point_id = uuid4()
     with sessions.begin() as db:
-        db.execute(text("INSERT INTO knowledge_points (id, title, full_title, node_type, object_key) VALUES (:id, :title, :full_title, :node_type, :object_key)"),
-                   {"id": point_id.hex, "title": title, "full_title": full_title or title, "node_type": "knowledge_point", "object_key": f"points/{point_id}.md"})
+        db.execute(text("INSERT INTO knowledge_points (id, title, full_title, object_key) VALUES (:id, :title, :full_title, :object_key)"),
+                   {"id": point_id.hex, "title": title, "full_title": full_title or title, "object_key": f"points/{point_id}.md"})
     return point_id
 
 
@@ -48,7 +48,7 @@ def test_search_returns_structured_fields_and_empty_results(search_db):
     result = execute({"keyword": "  python  "})
     assert result.ok
     assert json.loads(result.content) == {"items": [{
-        "id": str(point_id), "name": "Python 基础", "full_title": "编程 / Python 基础", "object_key": f"points/{point_id}.md"
+        "id": str(point_id), "name": "Python 基础", "full_title": "编程 / Python 基础"
     }]}
     assert json.loads(execute({"keyword": "不存在"}).content) == {"items": []}
 
@@ -116,7 +116,7 @@ def test_agent_calls_registered_tool_and_receives_json(search_db):
     graph = build_graph(llm, registry)
     state = asyncio.run(graph.ainvoke({"messages": [HumanMessage("搜索代数")], "session_id": "s1"}))
     message = next(m for m in state["messages"] if isinstance(m, ToolMessage))
-    assert json.loads(message.content) == {"items": [{"id": str(point_id), "name": "线性代数", "full_title": "数学 / 线性代数", "object_key": f"points/{point_id}.md"}]}
+    assert json.loads(message.content) == {"items": [{"id": str(point_id), "name": "线性代数", "full_title": "数学 / 线性代数"}]}
     assert message.status == "success"
     assert any(tool["function"]["name"] == "search_knowledge_points" for tool in llm.bound_tools)
 
@@ -124,7 +124,7 @@ def test_agent_calls_registered_tool_and_receives_json(search_db):
 @pytest.mark.postgres
 def test_postgres_search_uses_literal_matching_and_limit():
     from app.database import engine
-    from app.models.knowledge import KnowledgePoint, KnowledgeSource
+    from app.models.knowledge import Category, KnowledgePoint, KnowledgeSource
 
     token = uuid4().hex
     with engine.connect() as connection:
@@ -138,24 +138,18 @@ def test_postgres_search_uses_literal_matching_and_limit():
                 db.add(source)
                 db.flush()
                 category_id = uuid4()
-                db.add(KnowledgePoint(
-                    id=category_id,
-                    source_id=source.id,
-                    node_type="category",
-                    title="搜索测试",
-                    full_title="搜索测试",
-                ))
+                db.add(Category(id=category_id, title="搜索测试"))
                 for i in range(25):
                     db.add(KnowledgePoint(
                         id=uuid4(), source_id=source.id, category_id=category_id,
                         title=f"{token}%{i:02}", full_title=f"搜索测试/{token}%{i:02}",
-                        node_type="knowledge_point", content="# content",
+                        content="# content",
                         object_key=f"knowledge-points/{i}.md",
                     ))
                 db.add(KnowledgePoint(
                     id=uuid4(), source_id=source.id, category_id=category_id,
                     title=f"{token}_other", full_title=f"搜索测试/{token}_other",
-                    node_type="knowledge_point", content="# content",
+                    content="# content",
                     object_key="knowledge-points/other.md",
                 ))
                 db.flush()
@@ -224,7 +218,8 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
 def test_search_excludes_matching_categories(search_db):
     point_id = add_point(search_db, "Python 知识点")
     with search_db.begin() as db:
-        db.execute(text("INSERT INTO knowledge_points (id, title, full_title, node_type) VALUES (:id, :title, :title, 'category')"),
+        db.execute(text("CREATE TABLE categories (id CHAR(32) PRIMARY KEY, title VARCHAR(200))"))
+        db.execute(text("INSERT INTO categories (id, title) VALUES (:id, :title)"),
                    {"id": uuid4().hex, "title": "Python 分类"})
     items = json.loads(execute({"keyword": "Python"}).content)["items"]
     assert [item["id"] for item in items] == [str(point_id)]

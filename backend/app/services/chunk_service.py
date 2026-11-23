@@ -18,8 +18,8 @@ def tokenizer():
     return tiktoken.get_encoding("cl100k_base")
 
 
-def embedding_text(full_title: str, chapter_path: list[str], content: str) -> str:
-    chapter = " > ".join(chapter_path)
+def embedding_text(full_title: str, chapter_title: str, content: str) -> str:
+    chapter = chapter_title
     return f"{full_title}\n\n章节：{chapter}\n\n{content}" if chapter else f"{full_title}\n\n{content}"
 
 
@@ -30,7 +30,7 @@ def _decode(tokens: list[int]) -> str | None:
         return None
 
 
-def split_section(text: str, full_title: str, chapter_path: list[str]) -> list[tuple[str, int]]:
+def split_section(text: str, full_title: str, chapter_title: str) -> list[tuple[str, int]]:
     """Split on valid UTF-8/token boundaries; include prefix in the 512-token budget."""
     enc = tokenizer()
     tokens = enc.encode(text, disallowed_special=())
@@ -46,7 +46,7 @@ def split_section(text: str, full_title: str, chapter_path: list[str]) -> list[t
             part = _decode(tokens[start:end])
             if part is None or enc.encode(part, disallowed_special=()) != tokens[start:end]:
                 continue
-            if len(enc.encode(embedding_text(full_title, chapter_path, part), disallowed_special=())) > MAX_CHUNK_TOKENS:
+            if len(enc.encode(embedding_text(full_title, chapter_title, part), disallowed_special=())) > MAX_CHUNK_TOKENS:
                 continue
             if end < len(tokens):
                 next_start = end - CHUNK_OVERLAP_TOKENS
@@ -78,24 +78,24 @@ def split_section(text: str, full_title: str, chapter_path: list[str]) -> list[t
 def rebuild_knowledge_point_chunks(db: Session, knowledge_point_id) -> list[KnowledgeChunk]:
     """Replace a point's chunks in the caller's transaction, without committing."""
     point = db.get(KnowledgePoint, knowledge_point_id)
-    if point is None or point.node_type != "knowledge_point":
+    if point is None:
         raise ValueError("知识点不存在")
     specs = []
     for section in extract_markdown_sections(point.content or ""):
-        pieces = split_section(section["markdown"], point.full_title, section["path"])
+        pieces = split_section(section["markdown"], point.full_title, section["title"])
         for index, (content, overlap) in enumerate(pieces):
             specs.append(KnowledgeChunk(
                 knowledge_point_id=point.id,
-                chapter_key=section["chapter_key"],
                 chapter_title=section["title"],
-                chapter_path=section["path"],
-                chunk_index=index,
-                chunk_count=len(pieces),
+                chunk_index=len(specs),
+                chunk_count=0,
                 content=content,
                 token_count=len(tokenizer().encode(content, disallowed_special=())),
                 overlap_tokens=overlap,
                 content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
             ))
+    for chunk in specs:
+        chunk.chunk_count = len(specs)
     db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.knowledge_point_id == point.id))
     db.flush()
     for chunk in specs:

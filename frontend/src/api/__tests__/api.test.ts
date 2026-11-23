@@ -85,19 +85,19 @@ describe('real API methods', () => {
   })
 
   it('accepts category trees with nullable sources and preserves object keys', async () => {
-    const tree = { categories: [{ id: 'c1', title: 'Python', node_type: 'category', full_title: 'Python', source: null, knowledge_points: [{ id: 'p1', title: '异步', node_type: 'knowledge_point', full_title: 'Python/异步', object_key: 'points/p1.md' }] }] }
+    const tree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', source_id: null, title: '异步', full_title: 'Python/异步', object_key: 'points/p1.md' }] }] }
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(tree))
     await expect(getKnowledgeTree()).resolves.toEqual(tree)
   })
 
   it('rejects invalid category and knowledge point types', async () => {
-    const badTree = { categories: [{ id: 'c1', title: 'Python', node_type: 'category', full_title: 'Python', source: null, knowledge_points: [{ id: 'p1', title: '异步', node_type: 'category', full_title: 'Python/异步', object_key: 'x' }] }] }
+    const badTree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', title: '异步', source_id: 123, full_title: 'Python/异步', object_key: 'x' }] }] }
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(badTree))
     await expect(getKnowledgeTree()).rejects.toMatchObject({ kind: 'invalid_response' })
   })
 
   it('loads a knowledge point detail and validates its response', async () => {
-    const detail = { id: 'point/1', title: '异步', node_type: 'knowledge_point', full_title: 'Python/异步', object_key: 'key.md', category: { id: 'category-1', title: 'Python' }, source: null, content: '# 正文', content_titles: [], created_at: '2026-11-16T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' }
+    const detail = { id: 'point/1', source_id: null, title: '异步', full_title: 'Python/异步', object_key: 'key.md', category: { id: 'category-1', title: 'Python' }, source: null, content: '# 正文', content_titles: [], created_at: '2026-11-16T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' }
     const requestSpy = vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(detail))
     await expect(getKnowledgePoint('point/1')).resolves.toEqual(detail)
     expect(requestSpy.mock.calls[0][0].url).toBe('/knowledge-points/point%2F1')

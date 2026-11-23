@@ -41,7 +41,7 @@ def isolated_pg():
 
 def test_upgrade_orm_and_downgrade(isolated_pg):
     engine, config, schema = isolated_pg
-    command.upgrade(config, 'head')
+    command.upgrade(config, 'user_memories_20261119')
     assert inspect(engine).has_table('user_memories', schema=schema)
     with Session(engine) as db:
         rows = [UserMemory(category=cat, summary='摘要 ' + cat, content='完整记忆') for cat in (
@@ -54,7 +54,7 @@ def test_upgrade_orm_and_downgrade(isolated_pg):
         assert all(row.created_at.tzinfo is not None for row in rows)
     command.downgrade(config, 'drop_prerequisite_20261119')
     assert not inspect(engine).has_table('user_memories', schema=schema)
-    command.upgrade(config, 'head')
+    command.upgrade(config, 'user_memories_20261119')
     assert inspect(engine).has_table('user_memories', schema=schema)
 
 
@@ -69,7 +69,7 @@ def test_upgrade_orm_and_downgrade(isolated_pg):
 ])
 def test_invalid_memory_is_rejected(isolated_pg, category, summary, content):
     engine, config, _ = isolated_pg
-    command.upgrade(config, 'head')
+    command.upgrade(config, 'user_memories_20261119')
     with Session(engine) as db:
         db.add(UserMemory(category=category, summary=summary, content=content))
         with pytest.raises(IntegrityError):

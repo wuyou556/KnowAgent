@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.exceptions import ConflictError, LLMError, ValidationError
-from app.models.knowledge import KnowledgePoint, KnowledgeSource
+from app.models.knowledge import Category, KnowledgePoint, KnowledgeSource
 from app.schemas.knowledge_parse import ParsedKnowledge
 from app.services.knowledge_service import KnowledgeService, LocalFileStorage
 from app.services.llm_parse_service import ParseService
@@ -108,7 +108,7 @@ def test_network_failure_and_limits_do_not_trigger_fallback(monkeypatch):
 
 
 @pytest.fixture
-def isolated_pg():
+def isolated_pg(request):
     root = create_engine(get_settings().DATABASE_URL)
     schema = 'test_doc_' + uuid4().hex
     with root.begin() as c:
@@ -120,7 +120,7 @@ def isolated_pg():
     config.set_main_option('script_location', str(Path(__file__).resolve().parents[1] / 'alembic'))
     config.set_main_option('sqlalchemy.url', url.render_as_string(hide_password=False).replace('%', '%%'))
     try:
-        command.upgrade(config, 'head')
+        command.upgrade(config, getattr(request, 'param', 'head'))
         with engine.connect() as c:
             assert c.execute(text('select current_schema()')).scalar_one() == schema
         yield engine
@@ -132,7 +132,7 @@ def isolated_pg():
 
 def test_category_confirmation_and_unique_constraint(isolated_pg, tmp_path):
     with Session(isolated_pg, expire_on_commit=False) as db:
-        existing = KnowledgePoint(id=uuid4(), node_type='category', title='Python', full_title='Python')
+        existing = Category(id=uuid4(), title='Python')
         source = KnowledgeSource(id=uuid4(), name='s.md', source_type='markdown', content_hash=uuid4().hex * 2,
                                  object_key='src', file_size=1, parse_status='awaiting_confirm', parsed_result={'categories': []})
         db.add_all([existing, source]); db.commit()
@@ -144,7 +144,7 @@ def test_category_confirmation_and_unique_constraint(isolated_pg, tmp_path):
         point = db.query(KnowledgePoint).filter_by(title='A').one()
         assert point.category_id == existing.id and point.full_title == 'Python/A'
         assert (tmp_path / point.object_key).read_text(encoding='utf-8') == point.content
-        db.add(KnowledgePoint(id=uuid4(), node_type='category', title=' python ', full_title='x'))
+        db.add(Category(id=uuid4(), title=' python '))
         with pytest.raises(IntegrityError): db.commit()
         db.rollback()
         source.parse_status = 'awaiting_confirm'; source.parsed_result = {'categories': []}; db.commit()
@@ -186,11 +186,11 @@ def test_limits_for_categories_and_prompt_bytes(monkeypatch):
     assert not parser.calls and not parser.fallback
 
 
+@pytest.mark.parametrize("isolated_pg", ["chunk_state_20261116"], indirect=True)
 def test_migration_refuses_existing_duplicate_categories(isolated_pg):
     config = Config()
     config.set_main_option('script_location', str(Path(__file__).resolve().parents[1] / 'alembic'))
     config.set_main_option('sqlalchemy.url', isolated_pg.url.render_as_string(hide_password=False).replace('%', '%%'))
-    command.downgrade(config, 'chunk_state_20261116')
     with isolated_pg.begin() as c:
         for title in ('Existing', ' existing '):
             c.execute(text("INSERT INTO knowledge_points(id,node_type,title,full_title,created_at,updated_at) VALUES (:id,'category',:title,:title,now(),now())"), {'id': uuid4(), 'title': title})
@@ -206,7 +206,7 @@ def test_concurrent_category_insert_conflicts(isolated_pg):
     first_inserted, second_started = Event(), Event()
     def first():
         with isolated_pg.begin() as c:
-            c.execute(text("INSERT INTO knowledge_points(id,node_type,title,full_title,created_at,updated_at) VALUES (:id,'category','Concurrent','Concurrent',now(),now())"), {'id': uuid4()})
+            c.execute(text("INSERT INTO categories(id,title,created_at,updated_at) VALUES (:id,'Concurrent',now(),now())"), {'id': uuid4()})
             first_inserted.set()
             assert second_started.wait(5)
     def second():
@@ -214,7 +214,7 @@ def test_concurrent_category_insert_conflicts(isolated_pg):
         second_started.set()
         try:
             with isolated_pg.begin() as c:
-                c.execute(text("INSERT INTO knowledge_points(id,node_type,title,full_title,created_at,updated_at) VALUES (:id,'category',' concurrent ','x',now(),now())"), {'id': uuid4()})
+                c.execute(text("INSERT INTO categories(id,title,created_at,updated_at) VALUES (:id,' concurrent ',now(),now())"), {'id': uuid4()})
         except IntegrityError:
             return 'conflict'
         return 'created'
@@ -252,6 +252,7 @@ def test_source_http_contract(isolated_pg):
         app.dependency_overrides.pop(get_db, None)
 
 
+@pytest.mark.parametrize("isolated_pg", ["drop_prerequisite_20261119"], indirect=True)
 def test_prerequisite_migration_upgrade_and_downgrade(isolated_pg):
     from app.database import Base
     assert 'knowledge_point_prerequisites' not in Base.metadata.tables
@@ -263,11 +264,11 @@ def test_prerequisite_migration_upgrade_and_downgrade(isolated_pg):
     command.downgrade(config, 'category_unique_20261119')
     with isolated_pg.connect() as c:
         assert c.execute(text("SELECT to_regclass('knowledge_point_prerequisites')")).scalar_one() is not None
-    command.upgrade(config, 'head')
+    command.upgrade(config, 'drop_prerequisite_20261119')
     with isolated_pg.connect() as c:
         assert c.execute(text("SELECT to_regclass('knowledge_point_prerequisites')")).scalar_one() is None
     # Re-applying upgrade also succeeds when the table was manually removed.
     command.downgrade(config, 'category_unique_20261119')
     with isolated_pg.begin() as c:
         c.execute(text('DROP TABLE knowledge_point_prerequisites'))
-    command.upgrade(config, 'head')
+    command.upgrade(config, 'drop_prerequisite_20261119')

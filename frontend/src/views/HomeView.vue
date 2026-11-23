@@ -141,13 +141,9 @@ let controller: AbortController | undefined
 let disposed = false
 
 const stats = computed(() => ({
-  sources: loading.value || error.value ? '—' : new Set(categories.value.flatMap((category) => category.source ? [category.source.id] : [])).size,
+  sources: loading.value || error.value ? '—' : new Set(categories.value.flatMap((category) => category.knowledge_points.flatMap((point) => point.source_id ? [point.source_id] : []))).size,
   topics: loading.value || error.value ? '—' : categories.value.reduce((total, category) => total + category.knowledge_points.length, 0),
 }))
-
-function categoryContainsQuery(category: Category, query: string): boolean {
-  return category.title.toLocaleLowerCase().includes(query) || category.knowledge_points.some((point) => point.title.toLocaleLowerCase().includes(query))
-}
 
 const filteredDocuments = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase()
@@ -156,7 +152,7 @@ const filteredDocuments = computed(() => {
     .filter((document) => {
       if (!query) return true
       if (document.filename.toLocaleLowerCase().includes(query)) return true
-      return categories.value.some((category) => category.source?.id === document.source_id && categoryContainsQuery(category, query))
+      return categories.value.some((category) => category.knowledge_points.some((point) => point.source_id === document.source_id && (category.title.toLocaleLowerCase().includes(query) || point.title.toLocaleLowerCase().includes(query))))
     })
     .slice(0, 4)
 })

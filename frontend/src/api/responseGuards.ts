@@ -71,16 +71,14 @@ function sourceSummary(value: unknown): KnowledgeSourceSummary | null {
 
 function knowledgeNode(value: unknown): KnowledgePointNode {
   const data = record(value, 'knowledge point')
-  if (data.node_type !== 'knowledge_point') throw invalidResponse('node_type')
-  return { id: string(data.id, 'id'), title: string(data.title, 'title'), full_title: string(data.full_title, 'full_title'), node_type: 'knowledge_point', object_key: string(data.object_key, 'object_key') }
+  return { source_id: data.source_id === null ? null : string(data.source_id, 'source_id'), id: string(data.id, 'id'), title: string(data.title, 'title'), full_title: string(data.full_title, 'full_title'), object_key: string(data.object_key, 'object_key') }
 }
 
 export function assertKnowledgeTreeResponse(value: unknown): KnowledgeTreeResponse {
   const data = record(value, 'knowledge tree')
   return { categories: array(data.categories, 'categories').map((value) => {
     const category = record(value, 'category')
-    if (category.node_type !== 'category') throw invalidResponse('node_type')
-    return { id: string(category.id, 'id'), title: string(category.title, 'title'), full_title: string(category.full_title, 'full_title'), node_type: 'category', source: sourceSummary(category.source), knowledge_points: array(category.knowledge_points, 'knowledge_points').map(knowledgeNode) }
+    return { id: string(category.id, 'id'), title: string(category.title, 'title'), knowledge_points: array(category.knowledge_points, 'knowledge_points').map(knowledgeNode) }
   }) }
 }
 

@@ -10,9 +10,9 @@ class KnowledgeSourceSummary(BaseModel):
 
 
 class KnowledgePointTreeItem(BaseModel):
+    source_id: UUID | None
     id: UUID
     title: str
-    node_type: str
     full_title: str
     object_key: str
 
@@ -20,9 +20,6 @@ class KnowledgePointTreeItem(BaseModel):
 class CategoryTreeItem(BaseModel):
     id: UUID
     title: str
-    node_type: str
-    full_title: str
-    source: KnowledgeSourceSummary | None
     knowledge_points: list[KnowledgePointTreeItem]
 
 
@@ -44,7 +41,6 @@ class KnowledgePointContentResult(BaseModel):
     id: UUID
     name: str
     full_title: str
-    node_type: str
     content: str | None
     object_key: str | None
 
@@ -53,7 +49,6 @@ class KnowledgePointSummary(BaseModel):
     id: UUID
     name: str
     full_title: str
-    node_type: str
 
 
 class RelatedKnowledgeResult(BaseModel):
@@ -69,9 +64,9 @@ class KnowledgePointCategorySummary(BaseModel):
 
 
 class KnowledgePointDetailResult(BaseModel):
+    source_id: UUID | None
     id: UUID
     title: str
-    node_type: str
     full_title: str
     category: KnowledgePointCategorySummary
     source: KnowledgeSourceSummary | None

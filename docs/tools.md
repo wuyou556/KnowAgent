@@ -1,6 +1,6 @@
-## 二、知识库工具(rag工具后期单独制作)
+## 二、知识库工具
 
-### 2.1 search_knowledge_points
+### 2.1 search_knowledge_points(已实现)
 
 **职责：** 根据名称关键词搜索知识点，定位 KnowledgePoint ID。
 
@@ -10,7 +10,7 @@
 - 不返回：知识正文、章节目录。
 - 不负责：向量检索和知识正文召回。
 
-### 2.2 get_knowledge_outline
+### 2.2 get_knowledge_outline(已实现)
 
 **职责：** 根据知识点 ID 获取其 Markdown 内部章节目录，为 Agent 提供知识内容的结构索引。
 
@@ -21,7 +21,7 @@
 - 不读取：Markdown 正文内容。
 - 不负责：知识点搜索和向量检索。
 
-### 2.3 get_knowledge_content
+### 2.3 get_knowledge_content(已实现)
 
 **职责：** 根据知识点 ID 和章节标识，精确读取 Markdown 中指定章节的原始内容。
 
@@ -33,7 +33,33 @@
 - 异常处理：任一 `chapter_key` 不存在时明确报错，不回退到全文读取。
 - 不使用：`knowledge_chunks` 中的 Chunk 内容，避免重叠文本和分块边界影响原始 Markdown 读取。
 
-### 2.4 知识库工具之间的职责边界
+### 2.4 retrieve_knowledge
+**职责：** 按用户问题进行向量语义检索
+
+- 输入：query
+- 
+
+阶段	实现内容	目标
+01	检索数据层	Repository + SQLAlchemy 向量查询
+02	Query 向量化	复用现有 EmbeddingService
+03	检索 Service	串联向量化与数据库查询
+04	RAG Tool	参数校验、返回结构
+05	Tool 注册	接入现有 Agent 工具体系
+06	测试与验证	分类过滤、TopK、异常、空结果
+
+#### Skills 与 Description 边界
+内容	Tool Description	Skill
+工具功能介绍	负责	
+参数解释	负责	
+调用条件	负责	        可补充
+Query 上下文补全		负责
+Query 改写		        负责
+多问题拆解		         负责
+多轮检索策略		         负责
+证据充分性判断		         负责
+
+
+### 2.5 知识库工具之间的职责边界
 
 | 工具 | 主要用途 |
 |---|---|
@@ -41,42 +67,8 @@
 | get_knowledge_outline | 获取 KnowledgePoint 内部 Markdown 章节目录 |
 | get_knowledge_content | 根据 chapter_key 按需读取 Markdown 内容 |
 
-### 2.5 工具设计约束
 
-1. 首版仅注册上述三个知识库 Tool。
-3. 原 `retrieve_knowledge` 暂不接入本轮工具体系，后续单独讨论 RAG Tool。
-5. `chapter_key` 必须能够唯一定位知识点内部的章节。
-6. 多章节读取必须先校验全部章节标识，全部合法后再返回内容。
 
-### 2.6 典型调用流程
-
-```text
-用户提出知识问题
-        |
-        v
-search_knowledge_points
-        |
-        v
-定位 KnowledgePoint
-        |
-        v
-get_knowledge_outline
-        |
-        v
-获取 Markdown 章节目录
-        |
-        v
-Agent 判断需要读取的章节
-        |
-        v
-get_knowledge_content
-        |
-        v
-获取指定章节原始 Markdown
-        |
-        v
-Agent 组织回答
-```
 ---
 
 ## 三、用户记忆工具

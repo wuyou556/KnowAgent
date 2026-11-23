@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings
 from app.crud.chunk_embedding import claim_next_batch, mark_failed, reset_stale
-from app.models.knowledge import KnowledgeChunk, KnowledgePoint
+from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 
 
 @pytest.fixture
@@ -42,13 +42,13 @@ def isolated_database():
 
 
 def make_chunk(db, *, with_vector=False):
-    category = KnowledgePoint(id=uuid4(), node_type="category", title="Python", full_title="Python")
-    point = KnowledgePoint(id=uuid4(), category_id=category.id, node_type="knowledge_point", title="async", full_title="Python/async", content="# Async", content_titles=[], object_key="x")
+    category = Category(id=uuid4(), title="Python")
+    point = KnowledgePoint(id=uuid4(), category_id=category.id, title="async", full_title="Python/async", content="# Async", content_titles=[], object_key="x")
     db.add(category)
     db.flush()
     db.add(point)
     db.flush()
-    chunk = KnowledgeChunk(id=uuid4(), knowledge_point_id=point.id, chapter_key="1", chapter_title="Async", chapter_path=["Async"], chunk_index=0, chunk_count=1, content="# Async", token_count=2, overlap_tokens=0, content_hash="a" * 64, embedding=[0.1] * 1024 if with_vector else None)
+    chunk = KnowledgeChunk(id=uuid4(), knowledge_point_id=point.id, chapter_title="Async", chunk_index=0, chunk_count=1, content="# Async", token_count=2, overlap_tokens=0, content_hash="a" * 64, embedding=[0.1] * 1024 if with_vector else None)
     return point, chunk
 
 
@@ -65,7 +65,7 @@ def test_migrates_old_task_states_without_losing_vectors(isolated_database):
         vector = "[" + ",".join(["0.125"] * 1024) + "]"
         c.execute(text("INSERT INTO knowledge_chunks(id,knowledge_point_id,chapter_key,chapter_title,chapter_path,chunk_index,chunk_count,content,token_count,overlap_tokens,content_hash,embedding,embedding_model,created_at,updated_at) VALUES (:id,:point,'2','title','[]',0,1,'body',1,0,:hash,CAST(:vector AS vector),'old-model',:now,:now)"), {"id":completed_chunk,"point":point,"hash":"b"*64,"vector":vector,"now":now})
         c.execute(text("INSERT INTO knowledge_embedding_tasks(id,knowledge_chunk_id,status,retry_count,created_at,completed_at) VALUES (:id,:chunk,'completed',0,:now,:now)"), {"id":completed_task,"chunk":completed_chunk,"now":now})
-    command.upgrade(config, "head")
+    command.upgrade(config, "chunk_state_20261116")
     with engine.connect() as c:
         row = c.execute(text("SELECT embedding_status,embedding_retry_count,embedding_error,embedding_started_at,embedding_claim_id FROM knowledge_chunks WHERE id=:id"), {"id":chunk}).one()
         assert tuple(row) == ("pending_embedding", 2, "temporary", None, None)
@@ -163,3 +163,30 @@ def test_failed_worker_retries_without_writing_vector(monkeypatch, isolated_data
         assert saved.embedding_retry_count == 1
         assert saved.embedding_error == "provider unavailable"
         assert saved.embedding_claim_id is None
+
+def test_category_split_migration_and_cascade(isolated_database):
+    """迁移保留知识片段，重置向量并保持分类级联。"""
+    engine, config = isolated_database
+    command.upgrade(config, "user_memories_20261119")
+    category, point, first, second = (uuid4() for _ in range(4))
+    now = datetime.now(timezone.utc)
+    vector = "[" + ",".join(["0.125"] * 1024) + "]"
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO knowledge_points(id,node_type,title,full_title,created_at,updated_at) VALUES (:id,'category','分类','分类',:now,:now)"), {"id": category, "now": now})
+        c.execute(text("INSERT INTO knowledge_points(id,category_id,node_type,title,full_title,content,object_key,created_at,updated_at) VALUES (:id,:cat,'knowledge_point','知识','分类/知识','正文','key',:now,:now)"), {"id": point, "cat": category, "now": now})
+        for cid, key in ((first, 'preamble'), (second, '1')):
+            c.execute(text("""INSERT INTO knowledge_chunks(id,knowledge_point_id,chapter_key,chapter_title,chapter_path,chunk_index,chunk_count,content,token_count,overlap_tokens,content_hash,embedding,embedding_model,embedding_status,created_at,updated_at)
+                VALUES (:id,:point,:key,'标题','[]',0,1,'正文',1,0,:hash,CAST(:vector AS vector),'model','completed',:now,:now)"""),
+                {"id": cid, "point": point, "key": key, "hash": "a" * 64, "vector": vector, "now": now})
+    command.upgrade(config, "head")
+    with engine.begin() as c:
+        assert c.execute(text("SELECT title FROM categories WHERE id=:id"), {"id": category}).scalar_one() == '分类'
+        rows = c.execute(text("SELECT id,chunk_index,chunk_count,embedding IS NULL,embedding_status FROM knowledge_chunks WHERE knowledge_point_id=:id ORDER BY chunk_index"), {"id": point}).all()
+        assert rows == [(first, 0, 2, True, 'pending_embedding'), (second, 1, 2, True, 'pending_embedding')]
+        for table in ('review_records', 'review_sessions', 'user_knowledge_states', 'knowledge_supplements'):
+            assert c.execute(text("SELECT to_regclass(:name)"), {"name": table}).scalar() is None
+        cols = c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='knowledge_chunks'")).scalars().all()
+        assert 'chapter_key' not in cols and 'chapter_path' not in cols
+        c.execute(text("DELETE FROM categories WHERE id=:id"), {"id": category})
+        assert c.execute(text("SELECT count(*) FROM knowledge_points WHERE id=:id"), {"id": point}).scalar_one() == 0
+        assert c.execute(text("SELECT count(*) FROM knowledge_chunks WHERE knowledge_point_id=:id"), {"id": point}).scalar_one() == 0

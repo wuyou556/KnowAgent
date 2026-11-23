@@ -81,15 +81,11 @@ alembic upgrade head    # 重新应用所有迁移
 - `knowledge_point_prerequisites`: 知识点前置依赖
 
 ### 用户状态表
-- `user_knowledge_states`: 用户掌握状态
 
 ### 复习相关表
-- `review_sessions`: 复习会话
-- `review_records`: 复习问答记录
 
 ### RAG 相关表
 - `knowledge_chunks`: 文档分块与向量
-- `knowledge_supplements`: MCP 外部知识补充
 
 
 ## Agent PostgreSQL Checkpointer

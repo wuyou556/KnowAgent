@@ -19,7 +19,7 @@ from tests.agent_fakes import make_llm
 @pytest.fixture
 def point(monkeypatch):
     content = "前言内容\n\n# 同名\n父章节\n\n## 子章节\n子章节内容\n```python\n# 不是标题\n```\n\n# 同名\n另一个章节\n"
-    point = SimpleNamespace(id=uuid4(), title="主题", full_title="分类/主题", node_type="knowledge_point",
+    point = SimpleNamespace(id=uuid4(), title="主题", full_title="分类/主题",
                             content=content, content_titles=extract_content_titles(content), object_key="points/a.md")
     monkeypatch.setattr("app.services.knowledge_service.get_knowledge_point_by_id", lambda db, id: point if id == point.id else None)
     monkeypatch.setattr("app.tools.knowledge.tools.SessionLocal", lambda: nullcontext(object()))
@@ -112,7 +112,7 @@ def test_graph_executes_outline_and_section_tools(point):
 def test_real_postgres_section_reads_are_scoped_to_the_transaction():
     from sqlalchemy.orm import Session
     from app.database import engine
-    from app.models.knowledge import KnowledgePoint
+    from app.models.knowledge import Category, KnowledgePoint
     from app.services.knowledge_service import KnowledgeService
 
     content = "引言\n\n# 标题\n正文\n\n## 小节\n子正文\n"
@@ -120,10 +120,10 @@ def test_real_postgres_section_reads_are_scoped_to_the_transaction():
         transaction = connection.begin()
         try:
             with Session(bind=connection) as db:
-                category = KnowledgePoint(id=uuid4(), node_type="category", title="测试", full_title="测试")
+                category = Category(id=uuid4(), title="测试")
                 db.add(category)
                 db.flush()
-                point = KnowledgePoint(id=uuid4(), category_id=category.id, node_type="knowledge_point",
+                point = KnowledgePoint(id=uuid4(), category_id=category.id,
                                        title="正文", full_title="测试/正文", content=content,
                                        content_titles=extract_content_titles(content), object_key="test/body.md")
                 db.add(point)

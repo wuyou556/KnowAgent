@@ -18,11 +18,10 @@ class EmbeddingsService:
         return [
             {
                 "id": chunk.id,
-                "text": embedding_text(point.full_title, chunk.chapter_path, chunk.content),
+                "text": embedding_text(point.full_title, chunk.chapter_title, chunk.content),
                 "metadata": {
                     "knowledge_point_id": point.id,
-                    "chapter_key": chunk.chapter_key,
-                    "chapter_path": chunk.chapter_path,
+                    "chapter_title": chunk.chapter_title,
                     "chunk_index": chunk.chunk_index,
                 },
             }
@@ -58,3 +57,28 @@ class EmbeddingsService:
 
             embeddings.extend(vectors)
         return embeddings
+    
+
+    async def embed_query(self, query: str) -> list[float]:
+        """将单条用户检索问题转换为向量。"""
+        vectors = await self.embed_queries([query])
+        return vectors[0]
+
+
+    async def embed_queries(
+        self,
+        queries: list[str],
+    ) -> list[list[float]]:
+        """将多条用户检索问题批量转换为向量。"""
+        if not queries:
+            raise ValueError("检索 Query 列表不能为空")
+
+        vectors = await self.embeddings_batch(queries)
+
+        if len(vectors) != len(queries):
+            raise ValueError("Embedding API 返回的向量数量不一致")
+
+        for vector in vectors:
+            self._validate_embedding(vector)
+
+        return vectors

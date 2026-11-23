@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
-from app.models.knowledge import KnowledgeSource, KnowledgePoint
+from app.models.knowledge import Category, KnowledgeSource, KnowledgePoint
 from app.crud.knowledge_point import (
     create_knowledge_point,
     get_knowledge_point_by_id,
@@ -17,7 +17,7 @@ from app.crud.knowledge_point import (
     get_knowledge_point_list,
     search_knowledge_points,
 )
-from app.crud.source import get_source_list, get_source_page
+from app.crud.source import get_source_page
 from app.config import get_settings
 from app.schemas.knowledge_parse import ParsedKnowledge
 from app.utils.markdown import extract_content_titles, extract_markdown_sections
@@ -110,23 +110,21 @@ class KnowledgeService:
         """持久化分类与知识点，并记录需要在事务失败时清理的文件。"""
         for category in parsed.categories:
             if category.category_id is not None:
-                category_row = self.db.get(KnowledgePoint, category.category_id)
-                if category_row is None or category_row.node_type != "category":
+                category_row = self.db.get(Category, category.category_id)
+                if category_row is None:
                     raise ConflictError("目标分类不存在或已失效")
             else:
                 existing = self.db.execute(
-                select(KnowledgePoint.id).where(
-                    KnowledgePoint.node_type == "category",
-                    func.lower(func.trim(KnowledgePoint.title))
+                select(Category.id).where(
+                    func.lower(func.trim(Category.title))
                     == func.lower(func.trim(category.title)),
                 )
             ).first()
                 if existing:
                     raise ConflictError("分类名称已存在，请选择已有分类")
-                category_row = create_knowledge_point(
-                    db=self.db, source_id=source_id, category_id=None,
-                    node_type="category", title=category.title, full_title=category.title,
-                )
+                category_row = Category(title=category.title)
+                self.db.add(category_row)
+                self.db.flush()
             for point in category.knowledge_points:
                 point_id = uuid4()
                 content = point.content.strip()
@@ -147,7 +145,6 @@ class KnowledgeService:
                     id=point_id,
                     source_id=source_id,
                     category_id=category_row.id,
-                    node_type="knowledge_point",
                     title=point.title,
                     full_title=f"{category_row.title}/{point.title}",
                     content=content,
@@ -237,7 +234,7 @@ class KnowledgeService:
                     self.storage.delete_sync(object_key)
                 except OSError:
                     pass
-            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_knowledge_category_normalized_title":
+            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_category_normalized_title":
                 raise ConflictError("分类名称已存在，请选择已有分类") from exc
             raise
         return source
@@ -264,7 +261,7 @@ class KnowledgeService:
     def _get_tool_sections(self, kp_id):
         """读取知识点并校验目录与正文，避免章节键指向错误内容。"""
         point = get_knowledge_point_by_id(self.db, kp_id)
-        if point is None or point.node_type != "knowledge_point":
+        if point is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
         try:
             sections = extract_markdown_sections(point.content or "")
@@ -312,39 +309,23 @@ class KnowledgeService:
 
     def get_category_tree(self) -> KnowledgeTreeResponse:
         points = get_knowledge_point_list(self.db)
-        sources = {source.id: source for source in get_source_list(self.db)}
-        categories = [point for point in points if point.node_type == "category"]
+        categories = self.db.execute(select(Category).order_by(Category.created_at, Category.id)).scalars().all()
         knowledge_points_by_category: dict[UUID, list] = {}
         for point in points:
-            if point.node_type == "knowledge_point" and point.category_id is not None:
-                knowledge_points_by_category.setdefault(point.category_id, []).append(point)
+            knowledge_points_by_category.setdefault(point.category_id, []).append(point)
 
-        result: list[CategoryTreeItem] = []
-        for category in categories:
-            source = sources.get(category.source_id)
-            result.append(
-                CategoryTreeItem(
-                    id=category.id,
-                    title=category.title,
-                    node_type=category.node_type,
-                    full_title=category.full_title,
-                    source=(
-                        KnowledgeSourceSummary(id=source.id, name=source.name)
-                        if source is not None
-                        else None
-                    ),
-                    knowledge_points=[
-                        KnowledgePointTreeItem(
-                            id=point.id,
-                            title=point.title,
-                            node_type=point.node_type,
-                            full_title=point.full_title,
-                            object_key=point.object_key or "",
-                        )
-                        for point in knowledge_points_by_category.get(category.id, [])
-                    ],
-                )
+        result = [
+            CategoryTreeItem(
+                id=category.id,
+                title=category.title,
+                knowledge_points=[
+                    KnowledgePointTreeItem(id=point.id, title=point.title, source_id=point.source_id,
+                                           full_title=point.full_title, object_key=point.object_key)
+                    for point in knowledge_points_by_category.get(category.id, [])
+                ],
             )
+            for category in categories
+        ]
         return KnowledgeTreeResponse(categories=result)
 
     def get_knowledge_point_detail(self, kp_id) -> KnowledgePointDetailResult:
@@ -352,12 +333,12 @@ class KnowledgeService:
         if row is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
         point, category, source = row
-        if point.node_type != "knowledge_point" or category is None:
+        if category is None:
             raise ValidationError("只有 KnowledgePoint 支持详情查询")
         return KnowledgePointDetailResult(
+            source_id=point.source_id,
             id=point.id,
             title=point.title,
-            node_type=point.node_type,
             full_title=point.full_title,
             category=KnowledgePointCategorySummary(id=category.id, title=category.title),
             source=(

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.database import SessionLocal
-from app.models.knowledge import KnowledgeChunk, KnowledgePoint, KnowledgeSource
+from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint, KnowledgeSource
 from app.schemas.knowledge_parse import CategoryDraft, KnowledgePointDraft, ParsedKnowledge
 from app.services.knowledge_service import KnowledgeService, LocalFileStorage
 from app.utils.markdown import extract_content_titles
@@ -79,20 +79,13 @@ def test_markdown_titles_preserve_paths_and_ignore_fenced_headings():
 
 def test_category_tree_is_not_grouped_by_source_and_has_no_level(db):
     source = make_source(db)
-    category = KnowledgePoint(
-        id=uuid4(),
-        source_id=source.id,
-        node_type="category",
-        title="Python",
-        full_title="Python",
-    )
+    category = Category(id=uuid4(), title=f"测试分类-{uuid4()}")
     db.add(category)
     db.add(
         KnowledgePoint(
             id=uuid4(),
             source_id=source.id,
             category_id=category.id,
-            node_type="knowledge_point",
             title="异步编程",
             full_title="Python/异步编程",
             content="# 异步编程",
@@ -105,13 +98,13 @@ def test_category_tree_is_not_grouped_by_source_and_has_no_level(db):
     try:
         response = KnowledgeService(db).get_category_tree()
         item = next(item for item in response.categories if item.id == category.id)
-        assert item.node_type == "category"
-        assert item.source.name == "structure-test.md"
-        assert item.knowledge_points[0].node_type == "knowledge_point"
+        assert item.knowledge_points[0].source_id == source.id
         assert item.knowledge_points[0].object_key == "knowledge-points/example.md"
         assert "level" not in item.model_dump()
     finally:
         cleanup_source(db, source.id)
+        db.query(Category).filter_by(id=category.id).delete()
+        db.commit()
 
 
 def test_confirm_persists_llm_markdown_object_key_and_titles(db):
@@ -120,11 +113,12 @@ def test_confirm_persists_llm_markdown_object_key_and_titles(db):
     storage_dir = Path(tempfile.mkdtemp(prefix="knowledge-structure-", dir=Path(__file__).parent))
     service.storage = LocalFileStorage(str(storage_dir))
     content = "# Async\n\n## Event Loop\n\n完整内容"
+    category_title = f"测试分类-{uuid4()}"
     parsed = ParsedKnowledge(
         categories=[
             CategoryDraft(
                 category_id=None,
-                title="Python",
+                title=category_title,
                 knowledge_points=[KnowledgePointDraft(title="异步编程", content=content)],
             )
         ]
@@ -135,7 +129,7 @@ def test_confirm_persists_llm_markdown_object_key_and_titles(db):
         assert confirmed.parse_status == "confirmed"
         point = (
             db.query(KnowledgePoint)
-            .filter(KnowledgePoint.source_id == source.id, KnowledgePoint.node_type == "knowledge_point")
+            .filter(KnowledgePoint.source_id == source.id)
             .one()
         )
         assert point.content == content
@@ -144,8 +138,12 @@ def test_confirm_persists_llm_markdown_object_key_and_titles(db):
         assert point.content_titles[1]["path"] == ["Async", "Event Loop"]
         chunks = db.query(KnowledgeChunk).filter(KnowledgeChunk.knowledge_point_id == point.id).all()
         assert len(chunks) == 2
+        assert sorted(chunk.chunk_index for chunk in chunks) == [0, 1]
+        assert all(chunk.chunk_count == 2 for chunk in chunks)
         assert all(chunk.embedding is None and chunk.embedding_status == "pending_embedding" for chunk in chunks)
     finally:
         cleanup_source(db, source.id)
+        db.query(Category).filter_by(title=category_title).delete()
+        db.commit()
         shutil.rmtree(storage_dir, ignore_errors=True)
 
