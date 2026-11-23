@@ -33,31 +33,11 @@
 - 异常处理：任一 `chapter_key` 不存在时明确报错，不回退到全文读取。
 - 不使用：`knowledge_chunks` 中的 Chunk 内容，避免重叠文本和分块边界影响原始 Markdown 读取。
 
-### 2.4 retrieve_knowledge
+### 2.4 retrieve_knowledge(已实现)
 **职责：** 按用户问题进行向量语义检索
 
-- 输入：query
-- 
-
-阶段	实现内容	目标
-01	检索数据层	Repository + SQLAlchemy 向量查询
-02	Query 向量化	复用现有 EmbeddingService
-03	检索 Service	串联向量化与数据库查询
-04	RAG Tool	参数校验、返回结构
-05	Tool 注册	接入现有 Agent 工具体系
-06	测试与验证	分类过滤、TopK、异常、空结果
-
-#### Skills 与 Description 边界
-内容	Tool Description	Skill
-工具功能介绍	负责	
-参数解释	负责	
-调用条件	负责	        可补充
-Query 上下文补全		负责
-Query 改写		        负责
-多问题拆解		         负责
-多轮检索策略		         负责
-证据充分性判断		         负责
-
+- 输入：query, category_id
+- 输出：RetrieveKnowledgeResponse（）
 
 ### 2.5 知识库工具之间的职责边界
 

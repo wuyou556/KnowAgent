@@ -16,3 +16,14 @@ def test_build_embedding_texts_uses_chunk_and_knowledge_context():
             "chunk_index": 0,
         },
     }]
+
+
+def test_query_embedding_validation_rejects_wrong_dimension_and_non_finite_values():
+    import pytest
+
+    with pytest.raises(ValueError, match="维度"):
+        EmbeddingsService._validate_embedding([0.0])
+    with pytest.raises(ValueError, match="无效数值"):
+        EmbeddingsService._validate_embedding([float("nan")] + [0.0] * 1023)
+
+    EmbeddingsService._validate_embedding([0.0] * 1024)

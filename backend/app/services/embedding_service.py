@@ -1,5 +1,6 @@
 from app.config import get_settings
 from openai import AsyncOpenAI
+import math
 
 
 class EmbeddingsService:
@@ -82,3 +83,11 @@ class EmbeddingsService:
             self._validate_embedding(vector)
 
         return vectors
+
+    @staticmethod
+    def _validate_embedding(vector: list[float]) -> None:
+        """检查向量维度及数值，避免无效向量进入数据库检索。"""
+        if len(vector) != 1024:
+            raise ValueError("Embedding 向量维度必须为 1024")
+        if any(not math.isfinite(value) for value in vector):
+            raise ValueError("Embedding 向量包含无效数值")

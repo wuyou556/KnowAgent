@@ -211,6 +211,7 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
         "get_knowledge_outline",
         "get_user_context",
         "get_user_context_category",
+        "retrieve_knowledge",
         "search_knowledge_points",
     ]
 

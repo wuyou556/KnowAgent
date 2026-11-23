@@ -30,10 +30,17 @@ validate_tool_calls -> run_tools -> agent
 - 工具存在检查，权限检查，工具执行次数限制 在 graph 中 validate_tool_calls 节点，校验不通过存 rejected_tool_messages字段，跳过执行
 - 参数校验，异常处理在executor中实现
 
+## rag模块
+- 以tool形式供agent调用
+- query扩写由agent判断是否需要以及扩写为什么
+- 每个用户query应当进行拆分，避免一个query包含多个知识点
+
 
 
 # 数据库表
 
-knowledge_points 知识点以及分类
-knowledge_chunks 将过长知识点切分，组成chunks，同时承担向量表任务
-knowledge_sources 指向笔记本地存储位置
+- category 知识点分类
+- knowledge_points 知识点
+- knowledge_chunks 将过长知识点切分，组成chunks，同时承担向量表任务
+- knowledge_sources 指向笔记本地存储位置
+

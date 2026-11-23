@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.database import SessionLocal
 from app.services.knowledge_service import KnowledgeService
+from app.services.knowledge_retrieval_service import KnowledgeRetrievalService
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
 
@@ -30,6 +31,28 @@ class KnowledgeContentArgs(KnowledgePointIdArgs):
     chapter_keys: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]] = Field(
         min_length=1, description="从目录获得的章节键，按给定顺序返回；前言使用 preamble"
     )
+
+
+class RetrieveKnowledgeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    queries: list[Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=2000),
+    ]] = Field(min_length=1)
+
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="返回的最小知识单元数量",
+    )
+
+    category: UUID | None = Field(
+        default=None,
+        description="分类节点 ID；为空时检索全部分类",
+    )
+
 
 
 def search_knowledge_points(args: SearchKnowledgePointsArgs):
@@ -79,9 +102,32 @@ def make_get_knowledge_content_tool() -> ToolSpec:
         display_name="读取知识点章节",
     )
 
+async def retrieve_knowledge(args: RetrieveKnowledgeArgs):
+    with SessionLocal() as db:
+        return await KnowledgeRetrievalService(db).retrieve(
+            args.queries, args.category, args.top_k
+        )
+
+def make_retrieve_knowledge_tool() -> ToolSpec:
+    return ToolSpec(
+        name="retrieve_knowledge",
+        description=(
+            "根据一个或多个检索 Query，在知识库中进行语义向量检索。"
+            "当回答用户问题需要知识库中的额外知识支持时，可以调用此工具。"
+            "工具会合并多 Query 的召回结果，按相似度去重排序，"
+            "返回 Top-K 相关知识切片及其所属知识点信息。"
+        ),
+        args_schema=RetrieveKnowledgeArgs,
+        executor=retrieve_knowledge,
+        permission=ToolPermission.READ,
+        display_name="向量召回知识点"
+    )
+
+
 
 def register_knowledge_tools(registry: ToolRegistry) -> None:
     """将知识工具注册到共享工具注册表。"""
+    registry.register(make_retrieve_knowledge_tool())
     registry.register(make_search_knowledge_points_tool())
     registry.register(make_get_knowledge_content_tool())
     registry.register(make_get_knowledge_outline_tool())
