@@ -26,7 +26,7 @@ class FakeConversationService:
 
     async def stream_turn(self, graph, prepared):
         from app.agent.service import stream_agent
-        async for event in stream_agent(graph, str(prepared.session_id), prepared.message):
+        async for event in stream_agent(graph, str(prepared.session_id), prepared.message, UUID("00000000-0000-0000-0000-000000000001")):
             yield event
 
     def create_session(self, title):

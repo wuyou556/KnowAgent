@@ -28,12 +28,13 @@ MAX_CATEGORY_SUMMARIES: Final = 60
 class UserMemoryService:
     """Build compact memory context without loading full memory content."""
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, user_id):
         self.db = db
+        self.user_id = user_id
 
     def get_context(self) -> dict:
         """Return summaries grouped by the configured category order."""
-        rows = list_memory_summaries(self.db, limit=MAX_CONTEXT_SUMMARIES)
+        rows = list_memory_summaries(self.db, user_id=self.user_id, limit=MAX_CONTEXT_SUMMARIES)
         has_more = len(rows) > MAX_CONTEXT_SUMMARIES
         if has_more:
             rows = rows[:MAX_CONTEXT_SUMMARIES]
@@ -71,6 +72,7 @@ class UserMemoryService:
             self.db,
             category,
             limit=MAX_CATEGORY_SUMMARIES,
+            user_id=self.user_id,
         )
         has_more = len(rows) > MAX_CATEGORY_SUMMARIES
         if has_more:

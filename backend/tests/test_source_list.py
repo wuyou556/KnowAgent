@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 from app.database import engine, get_db
 from app.main import app
 from app.models.knowledge import KnowledgeSource
+from app.models.auth import User
+from app.api.v1.auth import get_current_user
 
 ALL_STATUSES = ["pending", "parsing", "awaiting_confirm", "confirmed", "rejected", "failed"]
 BASE_TIME = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
@@ -33,7 +35,10 @@ def db():
     outer = conn.begin()
     # create_savepoint：被测代码里的 commit 只提交 savepoint，外层事务仍可整体回滚
     session = Session(bind=conn, join_transaction_mode="create_savepoint")
-    session.execute(delete(KnowledgeSource))
+    user = User(id=uuid4(), username=f"test_{uuid4().hex}", password_hash="test")
+    session.add(user)
+    session.flush()
+    session.info["test_user"] = user
     try:
         yield session
     finally:
@@ -45,14 +50,17 @@ def db():
 @pytest.fixture
 def client(db):
     app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: db.info["test_user"]
     try:
         yield TestClient(app)
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def make_source(db, name="test.md", status="pending", created_at=None) -> KnowledgeSource:
     src = KnowledgeSource(
+        user_id=db.info["test_user"].id,
         name=name,
         source_type="markdown",
         content_hash=uuid4().hex * 2,

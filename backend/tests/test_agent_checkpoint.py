@@ -1,5 +1,6 @@
 """第 6 课验收：LangGraph Checkpointer 会话上下文与每轮状态边界。"""
 
+from uuid import UUID
 import asyncio
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -114,8 +115,8 @@ def test_stream_agent_uses_thread_checkpoint_and_keeps_event_contract():
     graph = build_graph(llm, checkpointer=InMemorySaver())
 
     async def collect():
-        first = [event async for event in stream_agent(graph, "session-a", "第一轮")]
-        second = [event async for event in stream_agent(graph, "session-a", "第二轮")]
+        first = [event async for event in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "第一轮", UUID("00000000-0000-0000-0000-000000000001"))]
+        second = [event async for event in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "第二轮", UUID("00000000-0000-0000-0000-000000000001"))]
         return first, second
 
     first, second = asyncio.run(collect())
@@ -129,7 +130,7 @@ def test_llm_failure_emits_error_without_completion():
     graph = build_graph(llm, checkpointer=InMemorySaver())
 
     async def collect():
-        return [event async for event in stream_agent(graph, "session-a", "失败请求")]
+        return [event async for event in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "失败请求", UUID("00000000-0000-0000-0000-000000000001"))]
 
     events = asyncio.run(collect())
     assert events[0] == {"type": "agent_started"}

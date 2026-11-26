@@ -1,34 +1,22 @@
-from app.agent.state import AgentState
+"""Skill 加载和激活状态转换。"""
 from app.agent.skills.manager import SkillManager
-from app.agent.skills.registry import SkillsRegistry
 from app.agent.skills.state import get_skill_state
 
 
-def load_skill(
-    name: str,
-    state: AgentState,
-    registry: SkillsRegistry,
-    manager: SkillManager,
-) -> dict:
-    if registry.get(name) is None:
-        raise ValueError(f"当前加载 skill 未注册：{name}")
+def load_skill(name: str, state: dict, manager: SkillManager) -> dict:
+    skills = get_skill_state(state)
+    if manager.registry.get(name) is None:
+        raise ValueError("Skill 未注册")
+    if name not in skills["loaded_skills"]:
+        skills["loaded_skills"][name] = manager.load(name)
+    if name not in skills["active_skills"]:
+        skills["active_skills"].append(name)
+    return skills
 
-    # 加载进缓存，无需直接读取
-    manager.load(name)
 
-    skill_state = get_skill_state(state)
-    loaded_skills, active_skills = skill_state["loaded_skills"], skill_state["active_skills"]
-
-    loaded_skills = list(loaded_skills)
-    active_skills = list(active_skills)
-
-    if name not in loaded_skills:
-        loaded_skills.append(name)
-    if name not in active_skills:
-        active_skills.append(name)
-
-    return {
-        "loaded_skills": loaded_skills,
-        "active_skills": active_skills,
-    }
-    
+def deactivate_skill(name: str, state: dict) -> dict:
+    skills = get_skill_state(state)
+    if name not in skills["active_skills"]:
+        raise ValueError("Skill 当前未激活")
+    skills["active_skills"].remove(name)
+    return skills

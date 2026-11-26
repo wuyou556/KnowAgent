@@ -1,5 +1,6 @@
 """Tool Registry / Executor 测试：校验、超时、重试、并发，不调真实 API。"""
 
+from uuid import UUID
 import asyncio
 import json
 
@@ -203,7 +204,7 @@ def test_graph_executes_tool_and_emits_events():
     graph = build_graph(llm, registry)
 
     async def run():
-        return [e async for e in stream_agent(graph, "s1", "hi")]
+        return [e async for e in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "hi", UUID("00000000-0000-0000-0000-000000000001"))]
 
     events = _run(run())
     types = [e["type"] for e in events]

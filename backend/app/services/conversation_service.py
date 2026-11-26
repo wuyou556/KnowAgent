@@ -40,12 +40,13 @@ class PreparedTurn:
 class ConversationService:
     """Agent 会话消息的唯一协调者。"""
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, user_id: UUID):
         self.db = db
+        self.user_id = user_id
 
     def create_session(self, title: str | None) -> SessionResponse:
         try:
-            session = create_agent_session(self.db, title)
+            session = create_agent_session(self.db, title, self.user_id)
             self.db.commit()
             self.db.refresh(session)
         except Exception:
@@ -54,7 +55,7 @@ class ConversationService:
         return self._session_response(session)
 
     def list_sessions(self, page: int, page_size: int) -> AgentSessionListResponse:
-        rows, total = list_agent_sessions_page(self.db, page, page_size)
+        rows, total = list_agent_sessions_page(self.db, page, page_size, self.user_id)
         return AgentSessionListResponse(
             items=[
                 AgentSessionListItem(
@@ -73,7 +74,7 @@ class ConversationService:
         )
 
     def prepare_turn(self, session_id: UUID, turn_id: UUID, content: str) -> PreparedTurn:
-        session = get_agent_session(self.db, session_id)
+        session = get_agent_session(self.db, session_id, self.user_id)
         if session is None:
             raise NotFoundError("Agent 会话不存在")
 
@@ -102,7 +103,7 @@ class ConversationService:
             self.db.rollback()
             # A concurrent request may have inserted the same turn. Re-read once;
             # unrelated integrity failures must not recurse indefinitely.
-            session = get_agent_session(self.db, session_id)
+            session = get_agent_session(self.db, session_id, self.user_id)
             if session is None:
                 raise NotFoundError("Agent 会话不存在")
             raced = get_turn_messages(self.db, session_id, turn_id)
@@ -127,7 +128,7 @@ class ConversationService:
             yield {"type": "agent_completed", "final_response": prepared.replay_response}
             return
 
-        async for event in stream_agent(graph, str(prepared.session_id), prepared.message):
+        async for event in stream_agent(graph, str(prepared.session_id), prepared.message, self.user_id):
             if event.get("type") != "agent_completed":
                 yield event
                 continue
@@ -140,7 +141,7 @@ class ConversationService:
                     role="assistant",
                     content=str(event.get("final_response", "")),
                 )
-                session = get_agent_session(self.db, prepared.session_id)
+                session = get_agent_session(self.db, prepared.session_id, self.user_id)
                 if session is not None:
                     touch_agent_session(self.db, session)
                 self.db.commit()
@@ -161,7 +162,7 @@ class ConversationService:
             yield event
 
     def get_history(self, session_id: UUID, limit: int = 30, before_id: UUID | None = None) -> HistoryResponse:
-        session = get_agent_session(self.db, session_id)
+        session = get_agent_session(self.db, session_id, self.user_id)
         if session is None:
             raise NotFoundError("Agent 会话不存在")
         message_block = list_agent_messages(self.db, session_id, limit, before_id)

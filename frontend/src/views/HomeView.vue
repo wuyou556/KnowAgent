@@ -71,7 +71,7 @@
         </p>
         <p v-else-if="!filteredDocuments.length" class="home-state" role="status">
           {{ searchQuery ? '没有找到匹配的文档。' : '还没有上传文档，先整理一份 Markdown 吧。' }}
-          <RouterLink v-if="!searchQuery" to="/upload">上传文档</RouterLink>
+          <RouterLink v-if="!searchQuery" to="/agent">在对话中导入文档</RouterLink>
         </p>
         <div v-else class="home-documents">
           <article v-for="document in filteredDocuments" :key="document.source_id" class="home-document-card">
@@ -129,7 +129,7 @@ interface NavigationItem {
 const navigationItems: NavigationItem[] = [
   { label: '知识库', to: '/knowledge', icon: 'library' },
   { label: 'AI 助手', to: '/agent', icon: 'spark' },
-  { label: '上传文档', to: '/upload', icon: 'upload' },
+  { label: '导入文档', to: '/agent', icon: 'upload' },
 ]
 
 const categories = ref<Category[]>([])

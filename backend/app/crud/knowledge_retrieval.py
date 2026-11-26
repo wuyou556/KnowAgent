@@ -9,11 +9,13 @@ from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 def query_similar_knowledge_chunks(
     db: Session,
     query_vector: list[float],
+    user_id: UUID,
     category: UUID | None = None,
     top_k: int = 5,
 ):
     distance = KnowledgeChunk.embedding.cosine_distance(query_vector)
     conditions = [
+        KnowledgePoint.user_id == user_id,
         KnowledgeChunk.embedding_status == "completed",
         KnowledgeChunk.embedding.is_not(None),
     ]

@@ -1,3 +1,5 @@
+from app.api.v1.auth import get_current_user
+from app.models.auth import User
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
 
@@ -23,6 +25,7 @@ async def upload_markdown(
     request: Request,
     file: UploadFile = File(..., description="Markdown 文件"),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """
     上传 Markdown 文件并暂存到 knowledge_sources 表
@@ -53,7 +56,7 @@ async def upload_markdown(
     content = await file.read()
 
     # 5. 调用 Service
-    service = KnowledgeService(db)
+    service = KnowledgeService(db, user.id)
     source = await service.upload_markdown(
         filename=file.filename,
         file_content=content,

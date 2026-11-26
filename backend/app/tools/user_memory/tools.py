@@ -42,9 +42,9 @@ class CategoryArgs(BaseModel):
     category_name: CategoryName
 
 
-def get_user_context(args: NoArgs) -> dict:
+def get_user_context(args: NoArgs, context) -> dict:
     with SessionLocal() as db:
-        return UserMemoryService(db).get_context()
+        return UserMemoryService(db, context.user_id).get_context()
 
 
 def make_get_user_context_tool() -> ToolSpec:
@@ -57,13 +57,14 @@ def make_get_user_context_tool() -> ToolSpec:
         args_schema=NoArgs,
         executor=get_user_context,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="获取用户习惯摘要",
     )
 
 
-def get_user_context_category(args: CategoryArgs) -> dict:
+def get_user_context_category(args: CategoryArgs, context) -> dict:
     with SessionLocal() as db:
-        return UserMemoryService(db).get_context_category(args.category_name)
+        return UserMemoryService(db, context.user_id).get_context_category(args.category_name)
 
 
 def make_get_user_context_category_tool() -> ToolSpec:
@@ -76,6 +77,7 @@ def make_get_user_context_category_tool() -> ToolSpec:
         args_schema=CategoryArgs,
         executor=get_user_context_category,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="按分类获取用户习惯摘要",
     )
 

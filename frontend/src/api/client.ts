@@ -1,3 +1,4 @@
+import { auth, invalidateAuth } from '../features/auth/session'
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
 
 import { isBusinessFailure, responseToApiError, toApiError } from '../utils/errors'
@@ -10,12 +11,18 @@ export const apiClient: AxiosInstance = axios.create({
   headers: { Accept: 'application/json' },
 })
 
+const requestGenerations = new WeakMap<object, number>()
+apiClient.interceptors.request.use(config => { requestGenerations.set(config, auth.generation); return config })
+
 apiClient.interceptors.response.use(
   (response) => {
     if (isBusinessFailure(response.data)) throw responseToApiError(response.data, response.status)
     return response
   },
-  (error: unknown) => Promise.reject(toApiError(error)),
+  (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401 && error.config && requestGenerations.get(error.config) === auth.generation) invalidateAuth(true)
+    return Promise.reject(toApiError(error))
+  },
 )
 
 export function request<T>(config: AxiosRequestConfig): Promise<T> {

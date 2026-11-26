@@ -10,6 +10,7 @@ engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,  # 连接池预检查
     echo=settings.DEBUG,  # 开发环境打印 SQL
+    hide_parameters=True,  # 避免日志泄露认证信息和个人笔记
 )
 
 # 创建会话工厂

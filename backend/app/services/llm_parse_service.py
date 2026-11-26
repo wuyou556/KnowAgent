@@ -72,6 +72,7 @@ class ParseService:
         except UnicodeDecodeError as exc:
             raise ValidationError(f'{source.name} 解码失败，请检查源文件编码是否为 utf-8 格式') from exc
         rows = self.db.execute(select(Category.id, Category.title)
+                               .where(Category.user_id == source.user_id)
                                .order_by(Category.title, Category.id)).all()
         candidates = [{'id': str(row.id), 'title': row.title} for row in rows]
         if len(candidates) > MAX_CATEGORIES:

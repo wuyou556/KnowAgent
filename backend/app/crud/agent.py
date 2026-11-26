@@ -7,19 +7,19 @@ from sqlalchemy.orm import Session
 from app.models.agent import AgentMessage, AgentSession
 
 
-def create_agent_session(db: Session, title: str | None) -> AgentSession:
-    session = AgentSession(title=title)
+def create_agent_session(db: Session, title: str | None, user_id: UUID) -> AgentSession:
+    session = AgentSession(title=title, user_id=user_id)
     db.add(session)
     db.flush()
     return session
 
 
-def get_agent_session(db: Session, session_id: UUID) -> AgentSession | None:
-    return db.get(AgentSession, session_id)
+def get_agent_session(db: Session, session_id: UUID, user_id: UUID) -> AgentSession | None:
+    return db.execute(select(AgentSession).where(AgentSession.id == session_id, AgentSession.user_id == user_id)).scalar_one_or_none()
 
 
-def list_agent_sessions_page(db: Session, page: int, page_size: int) -> tuple[list, int]:
-    total = db.execute(select(func.count()).select_from(AgentSession)).scalar_one()
+def list_agent_sessions_page(db: Session, page: int, page_size: int, user_id: UUID) -> tuple[list, int]:
+    total = db.execute(select(func.count()).select_from(AgentSession).where(AgentSession.user_id == user_id)).scalar_one()
     latest_content = (
         select(AgentMessage.content)
         .where(AgentMessage.session_id == AgentSession.id)
@@ -43,6 +43,7 @@ def list_agent_sessions_page(db: Session, page: int, page_size: int) -> tuple[li
             latest_content.label("last_message_content"),
             latest_created_at.label("last_message_at"),
         )
+        .where(AgentSession.user_id == user_id)
         .order_by(AgentSession.updated_at.desc(), AgentSession.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)

@@ -1,5 +1,6 @@
 """第 4 课验收：执行前拒绝、调用预算、消息协议和工具事件。"""
 
+from uuid import UUID
 import asyncio
 
 import pytest
@@ -164,7 +165,7 @@ def test_empty_registry_reports_no_available_tools(monkeypatch):
     graph, _ = _graph(monkeypatch, ToolRegistry(), 1, [[_call("unknown", "missing")]])
     state, events, _ = _run(graph)
 
-    assert "可用工具：(无)" in _messages(state)[0].content
+    assert "可用工具：activate_skill, deactivate_skill" in _messages(state)[0].content
     assert state["tool_call_count"] == 0
     _assert_events(events, [])
 
@@ -225,7 +226,7 @@ def test_service_forwards_only_allowed_tool_events(monkeypatch, registry_and_cal
     graph, _ = _graph(monkeypatch, registry, 2, [[_call("a"), _call("b"), _call("c")]])
 
     async def collect():
-        return [event async for event in stream_agent(graph, "s1", "hi")]
+        return [event async for event in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "hi", UUID("00000000-0000-0000-0000-000000000001"))]
 
     events = asyncio.run(collect())
     _assert_events([e for e in events if e["type"].startswith("tool_")], ["a", "b"])

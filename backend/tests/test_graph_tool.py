@@ -1,5 +1,6 @@
 """Graph Tool 验收：使用真实编译子图，不请求外部服务。"""
 
+from uuid import UUID
 import asyncio
 import json
 from typing import NotRequired, TypedDict
@@ -277,7 +278,7 @@ def test_service_filters_child_llm_tokens_and_only_emits_outer_tool_pair():
     graph, main_llm = _main(_spec(trace, graph=_demo_graph(trace, finish)))
 
     async def collect():
-        return [event async for event in stream_agent(graph, "s1", "hi")]
+        return [event async for event in stream_agent(graph, "00000000-0000-0000-0000-000000000002", "hi", UUID("00000000-0000-0000-0000-000000000001"))]
 
     events = asyncio.run(collect())
     assert len(child_llm.calls) == 1

@@ -55,9 +55,9 @@ class RetrieveKnowledgeArgs(BaseModel):
 
 
 
-def search_knowledge_points(args: SearchKnowledgePointsArgs):
+def search_knowledge_points(args: SearchKnowledgePointsArgs, context):
     with SessionLocal() as db:
-        return KnowledgeService(db).search_knowledge_points(args.keyword)
+        return KnowledgeService(db, context.user_id).search_knowledge_points(args.keyword)
 
 
 def make_search_knowledge_points_tool() -> ToolSpec:
@@ -67,13 +67,14 @@ def make_search_knowledge_points_tool() -> ToolSpec:
         args_schema=SearchKnowledgePointsArgs,
         executor=search_knowledge_points,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="搜索知识点",
     )
 
 
-def get_knowledge_outline(args: KnowledgePointIdArgs):
+def get_knowledge_outline(args: KnowledgePointIdArgs, context):
     with SessionLocal() as db:
-        return KnowledgeService(db).get_knowledge_outline(args.knowledge_point_id)
+        return KnowledgeService(db, context.user_id).get_knowledge_outline(args.knowledge_point_id)
 
 
 def make_get_knowledge_outline_tool() -> ToolSpec:
@@ -83,13 +84,14 @@ def make_get_knowledge_outline_tool() -> ToolSpec:
         args_schema=KnowledgePointIdArgs,
         executor=get_knowledge_outline,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="读取知识点目录",
     )
 
 
-def get_knowledge_content(args: KnowledgeContentArgs):
+def get_knowledge_content(args: KnowledgeContentArgs, context):
     with SessionLocal() as db:
-        return KnowledgeService(db).get_knowledge_content(args.knowledge_point_id, args.chapter_keys)
+        return KnowledgeService(db, context.user_id).get_knowledge_content(args.knowledge_point_id, args.chapter_keys)
 
 
 def make_get_knowledge_content_tool() -> ToolSpec:
@@ -99,12 +101,13 @@ def make_get_knowledge_content_tool() -> ToolSpec:
         args_schema=KnowledgeContentArgs,
         executor=get_knowledge_content,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="读取知识点章节",
     )
 
-async def retrieve_knowledge(args: RetrieveKnowledgeArgs):
+async def retrieve_knowledge(args: RetrieveKnowledgeArgs, context):
     with SessionLocal() as db:
-        return await KnowledgeRetrievalService(db).retrieve(
+        return await KnowledgeRetrievalService(db, context.user_id).retrieve(
             args.queries, args.category, args.top_k
         )
 
@@ -120,6 +123,7 @@ def make_retrieve_knowledge_tool() -> ToolSpec:
         args_schema=RetrieveKnowledgeArgs,
         executor=retrieve_knowledge,
         permission=ToolPermission.READ,
+        requires_context=True,
         display_name="向量召回知识点"
     )
 

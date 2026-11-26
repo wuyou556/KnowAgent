@@ -7,16 +7,20 @@ from sqlalchemy.orm import Session
 
 from app.crud.agent import InvalidHistoryCursor, list_agent_messages
 from app.models.agent import AgentMessage, AgentSession
+from app.models.auth import User
 
 
 def test_history_cursor_pages_stable_when_timestamps_match():
     engine = create_engine('sqlite://')
+    User.__table__.create(engine)
     AgentSession.__table__.create(engine)
     AgentMessage.__table__.create(engine)
-    session_id, other_id = uuid4(), uuid4()
+    session_id, other_id, user_id = uuid4(), uuid4(), uuid4()
     timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
     with Session(engine) as db:
-        db.add_all([AgentSession(id=session_id), AgentSession(id=other_id)])
+        db.add(User(id=user_id, username="test", password_hash="test"))
+        db.flush()
+        db.add_all([AgentSession(id=session_id, user_id=user_id), AgentSession(id=other_id, user_id=user_id)])
         db.flush()
         for i in range(1, 66):
             db.add(AgentMessage(id=UUID(int=(0xabcdef1234567890 << 64) + i), session_id=session_id, turn_id=uuid4(), role='user', content=str(i), created_at=timestamp))

@@ -15,13 +15,14 @@ def _execute_summary_query(db: Session, stmt: Select[Any]) -> list[Any]:
     return list(db.execute(stmt).all())
 
 
-def list_memory_summaries(db: Session, *, limit: int) -> list[Any]:
+def list_memory_summaries(db: Session, *, user_id, limit: int) -> list[Any]:
     """Load category and summary only, with one extra row for truncation detection."""
     if limit < 1:
         raise ValueError("limit 必须大于 0")
 
     stmt = (
         select(UserMemory.category, UserMemory.summary)
+        .where(UserMemory.user_id == user_id)
         .order_by(UserMemory.category, UserMemory.created_at, UserMemory.id)
         .limit(limit + 1)
     )
@@ -33,6 +34,7 @@ def list_memory_summaries_by_category(
     category: str,
     *,
     limit: int,
+    user_id,
 ) -> list[Any]:
     """Load summaries for one category, with one extra row for truncation detection."""
     if limit < 1:
@@ -40,7 +42,7 @@ def list_memory_summaries_by_category(
 
     stmt = (
         select(UserMemory.summary)
-        .where(UserMemory.category == category)
+        .where(UserMemory.category == category, UserMemory.user_id == user_id)
         .order_by(UserMemory.created_at, UserMemory.id)
         .limit(limit + 1)
     )

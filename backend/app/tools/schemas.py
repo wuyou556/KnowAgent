@@ -9,6 +9,7 @@ class ToolPermission(str, Enum):
     """工具权限级别。"""
 
     READ = "read"
+    TASK = "task"
     WRITE = "write"
     DELETE = "delete"
 
@@ -29,6 +30,7 @@ class ToolSpec:
     display_name: str = ""
     timeout: float = 30.0
     retryable: bool = False
+    requires_context: bool = False
 
 
 @dataclass

@@ -1,5 +1,6 @@
 """stream_agent 事件流测试：假模型逐 token 输出，断言转换出的统一事件。"""
 
+from uuid import UUID
 import asyncio
 
 from langchain_core.messages import AIMessage
@@ -14,7 +15,7 @@ from tests.agent_fakes import FailingFakeChatModel, make_llm
 
 def _collect(graph, text: str = "hi") -> list[dict]:
     async def run():
-        return [e async for e in stream_agent(graph, "s1", text)]
+        return [e async for e in stream_agent(graph, "00000000-0000-0000-0000-000000000002", text, UUID("00000000-0000-0000-0000-000000000001"))]
     return asyncio.run(run())
 
 
@@ -66,5 +67,5 @@ def test_llm_failure_becomes_agent_error_event():
 
     assert events[0]["type"] == "agent_started"
     assert events[-1]["type"] == "agent_error"
-    assert "upstream 503" in events[-1]["message"]
+    assert "upstream 503" not in events[-1]["message"]
     assert not any(e["type"] == "agent_completed" for e in events)

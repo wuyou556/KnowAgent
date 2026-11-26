@@ -34,12 +34,12 @@ def test_user_message_is_committed_before_graph_events(monkeypatch):
     db = _db()
     calls = []
     db.commit = lambda: calls.append("commit")
-    monkeypatch.setattr(module, "get_agent_session", lambda db, value: session)
+    monkeypatch.setattr(module, "get_agent_session", lambda db, value, user_id: session)
     monkeypatch.setattr(module, "get_turn_messages", lambda *args: [])
     monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: calls.append(("message", kwargs["role"])))
     monkeypatch.setattr(module, "touch_agent_session", lambda *args: calls.append("touch"))
 
-    prepared = ConversationService(db).prepare_turn(session_id, turn_id, "问题")
+    prepared = ConversationService(db, uuid4()).prepare_turn(session_id, turn_id, "问题")
 
     assert prepared.message == "问题"
     assert calls == [("message", "user"), "touch", "commit"]
@@ -53,7 +53,7 @@ def test_create_session_transaction_is_owned_by_service(monkeypatch):
     db.refresh = lambda item: calls.append(("refresh", item.id))
     monkeypatch.setattr(module, "create_agent_session", lambda *args: session)
 
-    response = ConversationService(db).create_session("标题")
+    response = ConversationService(db, uuid4()).create_session("标题")
 
     assert response.session_id == session.id
     assert calls == ["commit", ("refresh", session.id)]
@@ -66,7 +66,7 @@ def test_missing_session_is_rejected_before_insert(monkeypatch):
     monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: inserted.append(True))
 
     with pytest.raises(NotFoundError):
-        ConversationService(db).prepare_turn(uuid4(), uuid4(), "问题")
+        ConversationService(db, uuid4()).prepare_turn(uuid4(), uuid4(), "问题")
     assert not inserted
 
 
@@ -82,7 +82,7 @@ def test_user_message_commit_failure_rolls_back_and_prevents_agent_start(monkeyp
     monkeypatch.setattr(module, "touch_agent_session", lambda *args: None)
 
     with pytest.raises(RuntimeError, match="write failed"):
-        ConversationService(db).prepare_turn(session_id, uuid4(), "问题")
+        ConversationService(db, uuid4()).prepare_turn(session_id, uuid4(), "问题")
     assert rolled_back == [True]
 
 
@@ -95,7 +95,7 @@ def test_completed_turn_is_replayed_without_graph_execution(monkeypatch):
         _message(session_id, turn_id, "user", "问题"), assistant,
     ])
 
-    service = ConversationService(_db())
+    service = ConversationService(_db(), uuid4())
     prepared = service.prepare_turn(session_id, turn_id, "问题")
     events = asyncio.run(_collect(service.stream_turn(object(), prepared)))
 
@@ -112,7 +112,7 @@ def test_incomplete_turn_requires_new_turn_id(monkeypatch):
     monkeypatch.setattr(module, "get_turn_messages", lambda *args: [_message(session_id, turn_id, "user", "问题")])
 
     with pytest.raises(ConflictError, match="尚未完成"):
-        ConversationService(_db()).prepare_turn(session_id, turn_id, "问题")
+        ConversationService(_db(), uuid4()).prepare_turn(session_id, turn_id, "问题")
 
 
 def test_agent_error_keeps_user_message_and_does_not_insert_assistant(monkeypatch):
@@ -121,7 +121,7 @@ def test_agent_error_keeps_user_message_and_does_not_insert_assistant(monkeypatc
     assistant_inserts = []
     monkeypatch.setattr(module, "stream_agent", _events([{"type": "agent_started"}, {"type": "agent_error", "message": "失败"}]))
     monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: assistant_inserts.append(kwargs["role"]))
-    service = ConversationService(db)
+    service = ConversationService(db, uuid4())
 
     events = asyncio.run(_collect(service.stream_turn(object(), module.PreparedTurn(session_id, turn_id, "问题"))))
 
@@ -142,7 +142,7 @@ def test_assistant_is_saved_before_completed_event(monkeypatch):
     monkeypatch.setattr(module, "get_agent_session", lambda *args: _session(session_id))
     monkeypatch.setattr(module, "touch_agent_session", lambda *args: calls.append("touch"))
 
-    events = asyncio.run(_collect(ConversationService(db).stream_turn(
+    events = asyncio.run(_collect(ConversationService(db, uuid4()).stream_turn(
         object(), module.PreparedTurn(session_id, turn_id, "问题"),
     )))
 
@@ -158,7 +158,7 @@ def test_assistant_persistence_failure_replaces_completed_event(monkeypatch):
     ]))
     monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db down")))
 
-    events = asyncio.run(_collect(ConversationService(db).stream_turn(
+    events = asyncio.run(_collect(ConversationService(db, uuid4()).stream_turn(
         object(), module.PreparedTurn(session_id, turn_id, "问题"),
     )))
 
@@ -178,7 +178,7 @@ def test_history_is_loaded_from_business_rows_with_metadata(monkeypatch):
     ]
     monkeypatch.setattr(module, "get_agent_session", lambda *args: session)
     monkeypatch.setattr(module, "list_agent_messages", lambda *args: {"items": rows, "has_more": False, "next_cursor": None})
-    result = ConversationService(_db()).get_history(session_id)
+    result = ConversationService(_db(), uuid4()).get_history(session_id)
     assert result.session_id == session_id
     assert [item.role for item in result.messages] == ["user", "assistant"]
     assert result.messages[1].message_id == rows[1].id
@@ -196,9 +196,9 @@ def test_session_list_maps_latest_preview_and_keeps_empty_sessions(monkeypatch):
         id=uuid4(), title=None, created_at=now, updated_at=now,
         last_message_content=None, last_message_at=None,
     )
-    monkeypatch.setattr(module, "list_agent_sessions_page", lambda db, page, page_size: ([populated, empty], 9))
+    monkeypatch.setattr(module, "list_agent_sessions_page", lambda db, page, page_size, user_id: ([populated, empty], 9))
 
-    result = ConversationService(_db()).list_sessions(page=2, page_size=5)
+    result = ConversationService(_db(), uuid4()).list_sessions(page=2, page_size=5)
 
     assert result.total == 9 and result.page == 2 and result.page_size == 5
     assert result.items[0].last_message_preview == "x" * 160 + "…"

@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from urllib.parse import urlsplit
 from app.config import get_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
@@ -37,14 +39,34 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 配置（开发环境允许所有来源）
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"] if settings.DEBUG else [],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# 仅允许配置的同源地址进行修改请求；不信任浏览器之外的请求伪装成用户操作。
+allowed_origins = {origin.strip().rstrip("/") for origin in settings.AUTH_ALLOWED_ORIGINS.split(",") if origin.strip()}
+def _valid_origin(origin: str) -> bool:
+    parsed = urlsplit(origin)
+    return bool(parsed.netloc and not parsed.username and not parsed.password and not parsed.path
+                and not parsed.query and not parsed.fragment and parsed.scheme in {"http", "https"})
+
+if any(not _valid_origin(origin) for origin in allowed_origins):
+    raise RuntimeError("请求来源配置无效")
+if not settings.DEBUG and (not allowed_origins or any(urlsplit(origin).scheme != "https" for origin in allowed_origins)):
+    raise RuntimeError("生产环境必须配置 HTTPS 来源")
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if request.headers.get("origin") not in allowed_origins:
+            return JSONResponse(status_code=403, content={"detail": "请求来源不允许"}, headers={"Cache-Control": "no-store"})
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1/auth/"):
+        return JSONResponse(status_code=422, content={"detail": "用户名或密码格式不正确"})
+    from fastapi.exception_handlers import request_validation_exception_handler
+    return await request_validation_exception_handler(request, exc)
 
 # 注册 API 路由
 app.include_router(api_router, prefix="/api/v1")
@@ -129,4 +151,4 @@ if __name__ == "__main__":
         # psycopg 的异步连接不支持 Windows 默认的 ProactorEventLoop。
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True, forwarded_allow_ips=settings.AUTH_TRUSTED_PROXY_IPS)

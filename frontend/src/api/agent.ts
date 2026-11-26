@@ -1,6 +1,14 @@
+import { auth, invalidateAuth } from '../features/auth/session'
 import type { AgentEvent, AgentSession, AgentSessionListItem, AgentSessionListResponse, HistoryResponse } from '../features/agent/types'
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+
+async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const generation = auth.generation
+  const response = await fetch(input, init)
+  if (response.status === 401 && generation === auth.generation) invalidateAuth(true)
+  return response
+}
 
 export class AgentApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -31,7 +39,7 @@ function isSessionListItem(value: unknown): value is AgentSessionListItem {
 
 export async function getAgentSessions(page = 1, pageSize = 20, signal?: AbortSignal): Promise<AgentSessionListResponse> {
   const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
-  const response = await fetch(`${baseUrl}/agent/sessions?${query.toString()}`, { headers: { Accept: 'application/json' }, signal })
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions?${query.toString()}`, { headers: { Accept: 'application/json' }, signal })
   await checkResponse(response)
   const data: unknown = await response.json()
   if (!data || typeof data !== 'object') throw new Error('会话列表响应格式无效。')
@@ -40,7 +48,7 @@ export async function getAgentSessions(page = 1, pageSize = 20, signal?: AbortSi
   return data as AgentSessionListResponse
 }
 export async function createAgentSession(title?: string, signal?: AbortSignal): Promise<AgentSession> {
-  const response = await fetch(`${baseUrl}/agent/sessions`, {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(title === undefined ? {} : { title }),
@@ -55,7 +63,7 @@ export async function createAgentSession(title?: string, signal?: AbortSignal): 
 export async function getAgentHistory(sessionId: string, signal?: AbortSignal, beforeId?: string): Promise<HistoryResponse> {
   const query = new URLSearchParams({ limit: '30' })
   if (beforeId) query.set('before_id', beforeId)
-  const response = await fetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages?${query}`, { headers: { Accept: 'application/json' }, signal })
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages?${query}`, { headers: { Accept: 'application/json' }, signal })
   await checkResponse(response)
   const data: unknown = await response.json()
   if (!data || typeof data !== 'object' || !isSession(data) || data.session_id !== sessionId || !('has_more' in data) || typeof data.has_more !== 'boolean' || !('next_cursor' in data) || (data.has_more ? typeof data.next_cursor !== 'string' || !data.next_cursor : data.next_cursor !== null) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => {
@@ -89,7 +97,7 @@ function parseFrame(frame: string): AgentEvent | null {
 }
 
 export async function streamAgentChat(sessionId: string, turnId: string, message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
-  const response = await fetch(`${baseUrl}/agent/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ session_id: sessionId, turn_id: turnId, message }), signal })
+  const response = await authenticatedFetch(`${baseUrl}/agent/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ session_id: sessionId, turn_id: turnId, message }), signal })
   await checkResponse(response)
   if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new Error('服务端未返回有效的事件流。')
   const reader = response.body.getReader()

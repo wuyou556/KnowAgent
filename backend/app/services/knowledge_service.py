@@ -57,6 +57,12 @@ class LocalFileStorage:
     def generate_knowledge_point_object_key(knowledge_point_id: UUID, content_hash: str) -> str:
         return f"knowledge-points/{knowledge_point_id}/{content_hash}.md"
 
+    def _path(self, object_key: str) -> Path:
+        path = (self.base_dir / object_key).resolve()
+        if not path.is_relative_to(self.base_dir):
+            raise StorageError("文件路径无效")
+        return path
+
     @staticmethod
     def _write(path: Path, content: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,14 +70,14 @@ class LocalFileStorage:
 
     async def save(self, object_key: str, content: bytes) -> None:
         """保存文件到本地磁盘"""
-        full_path = self.base_dir / object_key
+        full_path = self._path(object_key)
         await asyncio.to_thread(self._write, full_path, content)
 
     def save_sync(self, object_key: str, content: bytes) -> None:
-        self._write(self.base_dir / object_key, content)
+        self._write(self._path(object_key), content)
 
     async def read(self, object_key: str) -> bytes:
-        full_path = self.base_dir / object_key
+        full_path = self._path(object_key)
         if not full_path.exists():
             # NotFoundError 而非 FileNotFoundError：文件丢了重试一万次也还是没有，
             # retryable=False 让 worker 直接判终态，不白烧三次重试。
@@ -79,17 +85,17 @@ class LocalFileStorage:
         return await asyncio.to_thread(full_path.read_bytes)
 
     async def delete(self, object_key: str) -> None:
-        full_path = self.base_dir / object_key
+        full_path = self._path(object_key)
         if full_path.exists():
             await asyncio.to_thread(full_path.unlink)
 
     def delete_sync(self, object_key: str) -> None:
-        full_path = self.base_dir / object_key
+        full_path = self._path(object_key)
         if full_path.exists():
             full_path.unlink()
 
     async def exists(self, object_key: str) -> bool:
-        return await asyncio.to_thread((self.base_dir / object_key).exists)
+        return await asyncio.to_thread((self._path(object_key)).exists)
 
 
 # ============ 知识管理服务 ============
@@ -100,8 +106,9 @@ class KnowledgeService:
     MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
     ALLOWED_EXTENSIONS = {".md", ".markdown"}
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, user_id: UUID):
         self.db = db
+        self.user_id = user_id
         settings = get_settings()
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
@@ -110,19 +117,20 @@ class KnowledgeService:
         """持久化分类与知识点，并记录需要在事务失败时清理的文件。"""
         for category in parsed.categories:
             if category.category_id is not None:
-                category_row = self.db.get(Category, category.category_id)
+                category_row = self.db.execute(select(Category).where(Category.id == category.category_id, Category.user_id == self.user_id)).scalar_one_or_none()
                 if category_row is None:
                     raise ConflictError("目标分类不存在或已失效")
             else:
                 existing = self.db.execute(
                 select(Category.id).where(
+                    Category.user_id == self.user_id,
                     func.lower(func.trim(Category.title))
                     == func.lower(func.trim(category.title)),
                 )
             ).first()
                 if existing:
                     raise ConflictError("分类名称已存在，请选择已有分类")
-                category_row = Category(title=category.title)
+                category_row = Category(title=category.title, user_id=self.user_id)
                 self.db.add(category_row)
                 self.db.flush()
             for point in category.knowledge_points:
@@ -134,6 +142,7 @@ class KnowledgeService:
                     point_id,
                     content_hash,
                 )
+                object_key = f"users/{self.user_id}/{object_key}"
                 created_object_keys.append(object_key)
                 try:
                     self.storage.save_sync(object_key, content_bytes)
@@ -142,6 +151,7 @@ class KnowledgeService:
 
                 create_knowledge_point(
                     db=self.db,
+                    user_id=self.user_id,
                     id=point_id,
                     source_id=source_id,
                     category_id=category_row.id,
@@ -175,7 +185,7 @@ class KnowledgeService:
         content_hash = self._calculate_hash(file_content)
 
         # 3. 生成路径并保存文件
-        object_key = self.storage.generate_object_key(filename, content_hash)
+        object_key = f"users/{self.user_id}/{self.storage.generate_object_key(filename, content_hash)}"
         try:
             await self.storage.save(object_key, file_content)
         except Exception as e:
@@ -186,6 +196,7 @@ class KnowledgeService:
         # 4. 写数据库（所有 DB 操作串在一次 to_thread 里）
         now = datetime.now(timezone.utc)
         source = KnowledgeSource(
+            user_id=self.user_id,
             id=uuid4(),
             name=filename,
             source_type="markdown",
@@ -215,7 +226,7 @@ class KnowledgeService:
         return source
 
     def confirm_source(self, source_id, parsed_input) -> KnowledgeSource:
-        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id).with_for_update()).scalar_one_or_none()
+        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id, KnowledgeSource.user_id == self.user_id).with_for_update()).scalar_one_or_none()
         if not source:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
@@ -234,13 +245,13 @@ class KnowledgeService:
                     self.storage.delete_sync(object_key)
                 except OSError:
                     pass
-            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_category_normalized_title":
+            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_category_user_normalized_title":
                 raise ConflictError("分类名称已存在，请选择已有分类") from exc
             raise
         return source
 
     def reject_source(self, source_id) -> KnowledgeSource:
-        source = self.db.get(KnowledgeSource, source_id)
+        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id, KnowledgeSource.user_id == self.user_id)).scalar_one_or_none()
         if not source:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
@@ -252,7 +263,7 @@ class KnowledgeService:
 
 
     def search_knowledge_points(self, keyword: str) -> KnowledgePointSearchResult:
-        rows = search_knowledge_points(self.db, keyword, limit=20)
+        rows = search_knowledge_points(self.db, keyword, limit=20, user_id=self.user_id)
         return KnowledgePointSearchResult(items=[
             KnowledgePointSearchItem(id=row.id, name=row.title, full_title=row.full_title)
             for row in rows
@@ -260,7 +271,7 @@ class KnowledgeService:
 
     def _get_tool_sections(self, kp_id):
         """读取知识点并校验目录与正文，避免章节键指向错误内容。"""
-        point = get_knowledge_point_by_id(self.db, kp_id)
+        point = get_knowledge_point_by_id(self.db, kp_id, self.user_id)
         if point is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
         try:
@@ -307,8 +318,8 @@ class KnowledgeService:
                              for key in chapter_keys]}
 
     def get_category_tree(self) -> KnowledgeTreeResponse:
-        points = get_knowledge_point_list(self.db)
-        categories = self.db.execute(select(Category).order_by(Category.created_at, Category.id)).scalars().all()
+        points = get_knowledge_point_list(self.db, self.user_id)
+        categories = self.db.execute(select(Category).where(Category.user_id == self.user_id).order_by(Category.created_at, Category.id)).scalars().all()
         knowledge_points_by_category: dict[UUID, list] = {}
         for point in points:
             knowledge_points_by_category.setdefault(point.category_id, []).append(point)
@@ -328,7 +339,7 @@ class KnowledgeService:
         return KnowledgeTreeResponse(categories=result)
 
     def get_knowledge_point_detail(self, kp_id) -> KnowledgePointDetailResult:
-        row = get_knowledge_point_detail(self.db, kp_id)
+        row = get_knowledge_point_detail(self.db, kp_id, self.user_id)
         if row is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
         point, category, source = row
@@ -354,7 +365,7 @@ class KnowledgeService:
 
     def list_sources(self, page: int, page_size: int) -> SourceListResponse:
         """上传记录分页，覆盖全部 parse_status。"""
-        rows, total = get_source_page(self.db, page, page_size)
+        rows, total = get_source_page(self.db, page, page_size, self.user_id)
         return SourceListResponse(
             items=[
                 SourceListItem(
@@ -387,7 +398,7 @@ class KnowledgeService:
     def _find_by_hash(self, content_hash: str) -> KnowledgeSource | None:
         return (
             self.db.query(KnowledgeSource)
-            .filter(KnowledgeSource.content_hash == content_hash)
+            .filter(KnowledgeSource.content_hash == content_hash, KnowledgeSource.user_id == self.user_id)
             .first()
         )
 

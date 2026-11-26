@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, Column, Index, String, Text, TIMESTAMP
+from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, String, Text, TIMESTAMP
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.database import Base
@@ -14,6 +14,7 @@ class UserMemory(Base):
     __tablename__ = "user_memories"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     category = Column(String(30), nullable=False)
     summary = Column(Text, nullable=False)
     content = Column(Text, nullable=False)

@@ -23,7 +23,7 @@ class ToolExecutor:
         self._max_retries = max_retries
         self._backoff_base = backoff_base
 
-    async def execute(self, name: str, args: dict) -> ToolResult:
+    async def execute(self, name: str, args: dict, context=None) -> ToolResult:
         start = time.perf_counter()
         spec = self._registry.get(name)
         if spec is None:
@@ -52,7 +52,7 @@ class ToolExecutor:
             try:
                 # 同步函数超时后仍可能在线程中运行；只有重复执行安全的工具才能开启重试。
                 result = await asyncio.wait_for(
-                    self._run_executor(spec.executor, validated), timeout=spec.timeout
+                    self._run_executor(spec.executor, validated, context, spec.requires_context), timeout=spec.timeout
                 )
                 content = self._to_content(result)
                 duration = int((time.perf_counter() - start) * 1000)
@@ -95,11 +95,14 @@ class ToolExecutor:
             return "请求与当前资源状态冲突。"
         return "工具业务处理失败，请稍后重试。"
 
-    async def _run_executor(self, executor: Any, validated: Any) -> Any:
+    async def _run_executor(self, executor: Any, validated: Any, context: Any, requires_context: bool) -> Any:
         """同步工具在线程池中执行，避免阻塞事件循环。"""
+        if requires_context and context is None:
+            raise ValueError("缺少可信的用户上下文")
+        args = (validated, context) if requires_context else (validated,)
         if inspect.iscoroutinefunction(executor):
-            return await executor(validated)
-        return await asyncio.to_thread(executor, validated)
+            return await executor(*args)
+        return await asyncio.to_thread(executor, *args)
 
     def _is_retryable(self, exc: Exception, spec_retryable: bool) -> bool:
         if not spec_retryable:

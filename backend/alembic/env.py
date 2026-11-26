@@ -7,6 +7,7 @@ from alembic import context
 
 # 导入 Base 和所有模型
 from app.database import Base
+from app.config import get_settings
 from app.models.knowledge import (
     KnowledgeSource,
     Category,
@@ -14,11 +15,15 @@ from app.models.knowledge import (
     KnowledgeChunk,
 )
 from app.models.agent import AgentMessage, AgentSession
+from app.models.agent_attachment import AgentAttachment
+from app.models.auth import AuthRateLimit, LoginSession, User
 from app.models.user_memory import UserMemory
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+if not config.get_main_option("sqlalchemy.url"):
+    config.set_main_option("sqlalchemy.url", get_settings().DATABASE_URL.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

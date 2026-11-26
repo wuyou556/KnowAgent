@@ -13,8 +13,9 @@ from app.services.embedding_service import EmbeddingsService
 
 
 class KnowledgeRetrievalService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, user_id: UUID):
         self.db = db
+        self.user_id = user_id
 
     async def retrieve(
         self,
@@ -27,7 +28,7 @@ class KnowledgeRetrievalService:
 
         for query_vector in query_vectors:
             rows = query_similar_knowledge_chunks(
-                self.db, query_vector, category, top_k
+                self.db, query_vector, self.user_id, category, top_k
             )
             for row in rows:
                 chunk_id = row.KnowledgeChunk.id

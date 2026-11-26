@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.v1.auth import get_current_user
+from app.models.auth import User
 from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
 from app.exceptions import ConflictError, NotFoundError
@@ -31,8 +33,8 @@ _PUBLIC_EVENTS = frozenset({
 })
 
 
-def get_conversation_service(db: Session = Depends(get_db)) -> ConversationService:
-    return ConversationService(db)
+def get_conversation_service(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ConversationService:
+    return ConversationService(db, user.id)
 
 
 @router.post("/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)

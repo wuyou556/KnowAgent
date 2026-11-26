@@ -16,6 +16,7 @@ import pytest
 from app.database import SessionLocal
 from app.exceptions import LLMError, LLMOutputError, NotFoundError
 from app.models.knowledge import KnowledgeSource
+from app.models.auth import User
 from app.schemas.knowledge_parse import CategoryDraft, KnowledgePointDraft, ParsedKnowledge
 from app.services.llm_parse_service import ParseService
 
@@ -75,10 +76,18 @@ def make_parsed(title: str = "作用域") -> ParsedKnowledge:
 @pytest.fixture
 def db():
     session = SessionLocal()
+    user = User(id=uuid4(), username=f"test_{uuid4().hex}", password_hash="test")
+    session.add(user)
+    session.commit()
+    session.info["test_user_id"] = user.id
     try:
         yield session
     finally:
         session.rollback()
+        saved_user = session.get(User, session.info["test_user_id"])
+        if saved_user is not None:
+            session.delete(saved_user)
+            session.commit()
         session.close()
 
 
@@ -86,6 +95,7 @@ def db():
 def source(db):
     """插一条 parsing 状态的 source，测试结束删掉。content_hash 有 UNIQUE，用随机值。"""
     src = KnowledgeSource(
+        user_id=db.info["test_user_id"],
         name="test.md",
         source_type="markdown",
         content_hash=uuid4().hex * 2,  # 64 位

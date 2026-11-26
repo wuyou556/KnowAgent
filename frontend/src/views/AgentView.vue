@@ -68,13 +68,22 @@
             </div>
           </template>
         </div>
+        <section v-if="attachments.length" class="attachment-list" aria-label="当前会话附件">
+          <div v-for="item in attachments" :key="item.id" class="attachment-card">
+            <strong>📎 {{ item.filename }}</strong><span>{{ attachmentStatus(item.status) }}</span>
+            <RouterLink v-if="item.source_id && item.status === 'awaiting_confirm'" :to="`/sources/${item.source_id}/confirm`">查看并确认草稿</RouterLink>
+            <RouterLink v-else-if="item.source_id" :to="`/sources/${item.source_id}`">查看解析状态</RouterLink>
+          </div>
+        </section>
       </div>
     </main>
 
     <div class="agent-composer-wrap">
       <form class="agent-composer" @submit.prevent="send">
         <textarea v-model="draft" aria-label="输入消息" placeholder="向你的学习助手提问..." rows="2" maxlength="8000" :disabled="loadingHistory || !!historyError" @keydown="onKeydown"></textarea>
-        <div class="agent-composer__footer"><span>{{ draft.length }}/8000</span><button type="submit" :disabled="!draft.trim() || sending || loadingHistory || !!historyError" aria-label="发送消息">↑</button></div>
+        <div v-if="selectedFile">附件：{{ selectedFile.name }} <button type="button" @click="selectedFile = null">移除</button></div>
+        <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
+        <div class="agent-composer__footer"><label>选择 Markdown<input type="file" accept=".md,.markdown" :disabled="sending || loadingHistory" @change="selectAttachment" /></label><span>{{ draft.length }}/8000</span><button type="submit" :disabled="!draft.trim() || sending || loadingHistory || !!historyError" aria-label="发送消息">↑</button></div>
       </form>
       <p>AI 生成的内容可能存在错误，请核实重要信息。</p>
     </div>
@@ -82,6 +91,8 @@
 </template>
 
 <script setup lang="ts">
+import { auth } from '../features/auth/session'
+import { listChatAttachments, uploadChatAttachment, type ChatAttachment } from '../api/attachments'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from '../components/common/AppIcon.vue'
@@ -93,12 +104,40 @@ import mascot from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/assistant-
 import grain from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/paper-grain.svg'
 import corners from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/chat-paper-corners.svg'
 
-const storageKey = 'knowagent.agent.current-session'
+const storageKey = `knowagent.agent.current-session.${auth.user?.id ?? 'anonymous'}`
 const sessionId = ref('')
 const sessions = ref<AgentSessionListItem[]>([])
 const sessionsTotal = ref(0)
 const messages = ref<ChatMessage[]>([])
 const draft = ref('')
+const selectedFile = ref<File | null>(null)
+const attachments = ref<ChatAttachment[]>([])
+const attachmentError = ref('')
+let attachmentController: AbortController | undefined
+let attachmentPoll: ReturnType<typeof setTimeout> | undefined
+function attachmentStatus(status: string) {
+  return ({ uploaded: '已上传，等待指示', pending: '等待解析', parsing: '正在解析', awaiting_confirm: '待确认', confirmed: '已入库', rejected: '已拒绝', failed: '解析失败' } as Record<string, string>)[status] || '状态未知'
+}
+function selectAttachment(event: Event) {
+  const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
+  attachmentError.value = ''
+  if (!file) return
+  if (!/\.(md|markdown)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) { attachmentError.value = '请选择非空且不超过 10 MiB 的 Markdown 文件。'; return }
+  selectedFile.value = file
+}
+async function refreshAttachments() {
+  if (!sessionId.value || disposed) return
+  attachmentController?.abort()
+  const current = new AbortController(); attachmentController = current; const target = sessionId.value
+  try { const data = await listChatAttachments(target, current.signal); if (!disposed && !current.signal.aborted && target === sessionId.value) attachments.value = data }
+  catch { if (!disposed && !current.signal.aborted) attachmentError.value = '附件状态加载失败，请稍后重试。' }
+  finally { if (attachmentController === current) attachmentController = undefined }
+}
+function pollAttachments() {
+  if (attachmentPoll) clearTimeout(attachmentPoll)
+  attachmentPoll = setTimeout(async () => { await refreshAttachments(); if (!disposed) pollAttachments() }, 3000)
+}
+
 const sending = ref(false)
 const loadingHistory = ref(false)
 const historyError = ref('')
@@ -155,7 +194,7 @@ async function newSession() {
   try {
     const session = await createAgentSession(undefined, current.signal)
     if (disposed || current.signal.aborted) return
-    sessionId.value = session.session_id; saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true; hasMore.value = false; nextCursor.value = null; olderError.value = ''
+    sessionId.value = session.session_id; attachments.value = []; selectedFile.value = null; attachmentController?.abort(); saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true; hasMore.value = false; nextCursor.value = null; olderError.value = ''
     sessions.value = [{ ...session, last_message_preview: null, last_message_at: null }, ...sessions.value.filter((item) => item.session_id !== session.session_id)]
     sessionsTotal.value = Math.max(sessionsTotal.value, sessions.value.length)
     void loadSessions()
@@ -171,7 +210,9 @@ async function loadHistory() {
   historyController?.abort(); olderController?.abort()
   hasMore.value = false; nextCursor.value = null; olderError.value = ''; loadingOlder.value = false
   const current = new AbortController(); historyController = current
+  attachments.value = []; selectedFile.value = null; attachmentController?.abort()
   loadingHistory.value = true; historyError.value = ''
+  void refreshAttachments()
   try {
     const result = await getAgentHistory(sessionId.value, current.signal)
     if (disposed || current.signal.aborted) return
@@ -216,6 +257,16 @@ function onKeydown(event: KeyboardEvent) { if (event.key === 'Enter' && !event.s
 async function send() {
   const text = draft.value
   if (!text.trim() || text.length > 8000 || sending.value || loadingHistory.value || historyError.value) return
+  if (selectedFile.value) {
+    const file = selectedFile.value; const target = sessionId.value
+    const current = new AbortController(); chatController = current; sending.value = true; attachmentError.value = ''
+    try {
+      await uploadChatAttachment(target, file, current.signal)
+      if (disposed || current.signal.aborted || target !== sessionId.value) return
+      selectedFile.value = null; await refreshAttachments()
+    } catch (error) { if (!disposed && !current.signal.aborted) attachmentError.value = error instanceof Error ? error.message : '附件上传失败，请重试。'; return }
+    finally { if (chatController === current) chatController = undefined; if (!disposed) sending.value = false }
+  }
   const turnId = crypto.randomUUID(); draft.value = ''; followBottom = true
   messages.value.push({ role: 'user', content: text, turn_id: turnId }); messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })
   const answer = messages.value[messages.value.length - 1]!
@@ -228,7 +279,7 @@ async function runTurn(answer: ChatMessage, text: string, turnId: string) {
   scrollToBottom()
   try { await streamAgentChat(sessionId.value, turnId, text, (event) => { applyAgentEvent(answer, event); scrollToBottom() }, current.signal) }
   catch (error) { if (!disposed && !current.signal.aborted) { answer.status = 'failed'; answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。'; answer.errorCode = error instanceof AgentApiError && error.status === 409 ? 'AGENT_TURN_CONFLICT' : undefined } }
-  finally { if (chatController === current) chatController = undefined; if (!disposed) sending.value = false; scrollToBottom() }
+  finally { if (chatController === current) chatController = undefined; if (!disposed) { sending.value = false; void refreshAttachments() }; scrollToBottom() }
 }
 async function retryTurn(index: number) { const answer = messages.value[index]; const user = messages.value[index - 1]; if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return; await runTurn(answer, user.content, answer.turn_id) }
 function restoreDraft(index: number) { const previous = messages.value[index - 1]; if (previous?.role === 'user') draft.value = previous.content }
@@ -236,12 +287,13 @@ async function copyCode(event: MouseEvent) { const button = (event.target as HTM
 function handleDocumentClick(event: MouseEvent) { if (sessionControls.value && !sessionControls.value.contains(event.target as Node)) { sessionPanelOpen.value = false; moreOpen.value = false } }
 function handleDocumentKeydown(event: KeyboardEvent) { if (event.key === 'Escape') { sessionPanelOpen.value = false; moreOpen.value = false } }
 onMounted(() => {
+  pollAttachments()
   document.addEventListener('click', handleDocumentClick); document.addEventListener('keydown', handleDocumentKeydown)
   let existing: string | null = null
   try { existing = localStorage.getItem(storageKey) } catch { /* Storage may be unavailable. */ }
   if (existing && existing.trim()) { sessionId.value = existing; void loadHistory() } else void newSession()
 })
-onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderController?.abort(); sessionsController?.abort(); chatController?.abort(); document.removeEventListener('click', handleDocumentClick); document.removeEventListener('keydown', handleDocumentKeydown) })
+onBeforeUnmount(() => { disposed = true; attachmentController?.abort(); if (attachmentPoll) clearTimeout(attachmentPoll); historyController?.abort(); olderController?.abort(); sessionsController?.abort(); chatController?.abort(); document.removeEventListener('click', handleDocumentClick); document.removeEventListener('keydown', handleDocumentKeydown) })
 </script>
 
 <style scoped>
@@ -251,4 +303,5 @@ onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderContro
 .agent-session-panel { position:absolute; z-index:7; top:52px; right:48px; display:flex; width:min(456px,calc(100vw - 32px)); max-height:590px; flex-direction:column; gap:12px; padding:15px; overflow:hidden; border:1px solid rgba(190,145,93,.18); border-radius:20px; background:var(--ka-surface-solid); box-shadow:0 12px 36px rgba(115,75,35,.1); }.agent-session-panel__header { display:flex; align-items:center; justify-content:space-between; }.agent-session-panel__header strong,.agent-session-panel__header span { display:block; }.agent-session-panel__header strong { font-size:17px; }.agent-session-panel__header span { margin-top:3px; color:var(--ka-text-muted); font-size:12px; }.agent-session-search { display:flex; height:44px; align-items:center; gap:9px; padding:0 12px; border:1px solid var(--ka-border); border-radius:12px; color:var(--ka-text-muted); background:var(--ka-surface-muted); }.agent-session-search input { width:100%; min-width:0; border:0; outline:0; background:transparent; color:var(--ka-text-muted); }.agent-session-search span { flex:none; color:var(--ka-text-muted); font-size:11px; white-space:nowrap; }.agent-session-panel__error { margin:0; color:#a34f40; font-size:12px; }.agent-session-panel__error button { padding:0; border:0; color:var(--ka-primary-hover); background:transparent; text-decoration:underline; }.agent-session-panel__state { padding:24px 12px; color:var(--ka-text-secondary); font-size:13px; text-align:center; }.agent-session-list { display:grid; gap:6px; overflow:auto; }.agent-session-item { display:flex; min-height:74px; align-items:center; gap:10px; padding:10px; border:1px solid transparent; border-radius:13px; color:var(--ka-text); background:transparent; text-align:left; }.agent-session-item:hover { background:var(--ka-page-highlight); }.agent-session-item.is-current { border-color:rgba(243,154,40,.22); background:var(--ka-primary-soft); }.agent-session-item__icon { display:grid; width:34px; height:34px; flex:none; place-items:center; border-radius:10px; color:var(--ka-primary); background:rgba(255,255,255,.58); }.agent-session-item__body { min-width:0; flex:1; }.agent-session-item__body strong,.agent-session-item__body span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.agent-session-item__body strong { font-size:14px; }.agent-session-item__body span { margin-top:5px; color:var(--ka-text-secondary); font-size:12px; }.agent-session-item__meta { display:flex; flex:none; align-items:center; gap:6px; color:var(--ka-text-muted); font-size:11px; }.agent-session-item__meta svg { color:var(--ka-primary-hover); }.agent-session-panel__new { display:flex; height:42px; align-items:center; justify-content:center; gap:7px; border:1px dashed rgba(243,154,40,.42); border-radius:12px; color:var(--ka-primary-hover); background:transparent; font-weight:700; }.agent-session-panel__new:hover { background:var(--ka-primary-soft); }
 .agent-scroll { overflow-anchor:none; min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; }.agent-content { width:min(100% - 48px,1120px); margin:auto; padding:42px 0 28px; }.agent-welcome { display:flex; align-items:center; justify-content:center; gap:24px; min-height:42vh; }.agent-welcome img { width:140px; }.agent-welcome h1 { margin:0 0 12px; font-size:32px; }.agent-welcome p { color:var(--ka-text-secondary); }.agent-eyebrow { color:var(--ka-primary-hover)!important; font-weight:700; }.agent-message { margin-bottom:36px; }.agent-message--user { display:flex; justify-content:flex-end; align-items:flex-start; gap:12px; }.agent-user-text { max-width:70%; padding:14px 22px; border-radius:24px; background:#fce4c4; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }.agent-user-avatar { display:grid; width:38px; height:38px; flex:none; place-items:center; border-radius:50%; color:#a46d37; background:#f5dfc3; font-size:13px; font-weight:700; }.agent-message--assistant { display:flex; gap:24px; align-items:flex-start; }.agent-avatar { width:76px; height:76px; flex:none; object-fit:contain; }.agent-answer { min-width:0; flex:1; max-width:960px; padding-top:10px; }.agent-answer__label { font-weight:700; margin-bottom:16px; }.agent-answer__label span { margin-left:6px; color:var(--ka-text-muted); font-size:12px; font-weight:400; }.agent-thinking { color:var(--ka-text-secondary); }.agent-tools { margin-bottom:18px; padding:4px 18px; border:1px solid var(--ka-border); border-left:3px solid var(--ka-primary); border-radius:16px; background:rgba(255,252,246,.72); }.agent-tool { display:flex; align-items:center; gap:12px; padding:12px 0; }.agent-tool + .agent-tool { border-top:1px solid var(--ka-border); }.agent-tool__icon { color:var(--ka-primary); }.agent-tool__state { margin-left:auto; font-size:12px; color:#a56a2c; }.agent-tool__state--success { color:#548460; }.agent-tool__state--failed { color:#b35245; }.agent-notice { padding:18px; border-radius:16px; background:var(--ka-surface); color:var(--ka-text-secondary); }.agent-notice--error { color:#a34f40; }.agent-notice p { margin:8px 0; }.agent-notice button,.agent-answer__error button { margin-right:14px; padding:0; border:0; color:var(--ka-primary-hover); background:none; text-decoration:underline; }.agent-answer__error { margin-top:15px; color:#a34f40; font-size:13px; }.agent-answer__error span { display:block; margin:6px 0; color:var(--ka-text-secondary); }.agent-composer-wrap { flex:none; width:min(100% - 48px,1120px); margin:0 auto; padding:12px 0 14px; }.agent-composer { padding:15px 18px 10px; border:1px solid var(--ka-border); border-radius:24px; background:rgba(255,252,246,.96); box-shadow:0 10px 35px var(--ka-shadow); }.agent-composer:focus-within { border-color:var(--ka-primary); }.agent-composer textarea { display:block; width:100%; max-height:160px; min-height:46px; resize:vertical; border:0; outline:0; color:var(--ka-text); background:transparent; line-height:1.6; }.agent-composer textarea::placeholder { color:var(--ka-text-muted); }.agent-composer__footer { display:flex; justify-content:space-between; align-items:center; color:var(--ka-text-muted); font-size:12px; }.agent-composer__footer button { width:40px; height:40px; border:0; border-radius:50%; color:white; background:var(--ka-primary); font-size:25px; }.agent-composer__footer button:disabled { opacity:.45; cursor:not-allowed; }.agent-composer-wrap > p { margin:8px 0 0; text-align:center; color:var(--ka-text-muted); font-size:11px; }.agent-markdown { color:var(--ka-text); line-height:1.8; overflow-wrap:anywhere; }.agent-markdown :deep(h1),.agent-markdown :deep(h2),.agent-markdown :deep(h3) { line-height:1.4; margin:22px 0 12px; }.agent-markdown :deep(h1) { font-size:24px; }.agent-markdown :deep(h2) { font-size:20px; }.agent-markdown :deep(h3) { font-size:18px; }.agent-markdown :deep(a) { color:var(--ka-primary-hover); text-decoration:underline; }.agent-markdown :deep(pre) { margin:0; padding:16px; overflow-x:auto; background:#f7ebdd; border-radius:0 0 14px 14px; line-height:1.7; }.agent-markdown :deep(code) { font-family:Consolas,monospace; }.agent-markdown :deep(.agent-code-head) { display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding:8px 14px; border-radius:14px 14px 0 0; background:#f2dfc9; color:var(--ka-text-secondary); font-size:12px; }.agent-markdown :deep(.agent-code-copy) { border:0; color:var(--ka-primary-hover); background:transparent; }.agent-markdown :deep(.hljs-keyword),.agent-markdown :deep(.hljs-selector-tag) { color:#a45836; }.agent-markdown :deep(.hljs-string) { color:#64805a; }.agent-markdown :deep(.hljs-number),.agent-markdown :deep(.hljs-literal) { color:#ad7838; }.agent-markdown :deep(.hljs-comment) { color:#9a8b78; }
 @media (max-width:767px) { .agent-header { height:64px; gap:12px; padding:0 16px; }.agent-brand { font-size:18px; }.agent-header__title { font-size:14px; }.agent-session-trigger { max-width:150px; padding:7px 9px; font-size:12px; }.agent-session-trigger svg:first-child { display:none; }.agent-icon-button { width:36px; height:36px; }.agent-content { width:calc(100% - 32px); padding-top:24px; }.agent-message--assistant { gap:12px; }.agent-avatar { width:48px; height:48px; }.agent-user-text { max-width:85%; }.agent-welcome { flex-direction:column; text-align:center; gap:4px; }.agent-welcome img { width:110px; }.agent-welcome h1 { font-size:26px; }.agent-composer-wrap { width:calc(100% - 24px); padding-bottom:8px; }.agent-composer { border-radius:20px; }.agent-tool { font-size:14px; }.agent-session-panel { position:fixed; top:68px; right:12px; left:12px; width:auto; max-height:min(590px,calc(100dvh - 86px)); }.agent-session-panel__new { margin-top:auto; } }
+.attachment-list { display:grid; gap:8px; padding:16px; }.attachment-card { display:flex; flex-wrap:wrap; gap:12px; padding:12px; border:1px solid #ddd6ca; border-radius:12px; background:#fff; }.attachment-card a { color:#315e4b; }
 </style>
