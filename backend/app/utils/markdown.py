@@ -151,13 +151,13 @@ def extract_markdown_sections(markdown: str) -> list[dict]:
         })
 
     # 按一级、二级标题切分
-    for index, (start, title) in enumerate(zip(starts, titles)):
-        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+    for index, (start, title) in enumerate(zip(starts, titles), start=1):
+        end = starts[index] if index < len(starts) else len(lines)
 
         result.append({
             **title,
-            "chapter_key": str(len(result) + 1),
-            "order": len(result) + 1,
+            "chapter_key": str(index),
+            "order": index,
             "markdown": ''.join(lines[start:end])
         })
 

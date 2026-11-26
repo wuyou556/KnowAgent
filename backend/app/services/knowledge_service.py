@@ -268,12 +268,11 @@ class KnowledgeService:
         except ValueError:
             raise ValidationError("知识点 Markdown 目录无法解析") from None
         titles = point.content_titles or []
-        actual = [{k: section[k] for k in ("chapter_key", "title", "level", "path", "order")}
-                  for section in sections if section["chapter_key"] != "preamble"]
-        if titles != actual:
+        actual_titles = extract_content_titles(point.content or "")
+        if titles != actual_titles:
             raise ValidationError("知识点目录与 Markdown 内容不一致，请先更新知识点")
-        # Section splitting and title extraction must agree on each heading, not
-        # just their count; malformed/ambiguous fences must never misroute text.
+        # 分段只按一级、二级标题切片，因此目录一致性应校验正文中的全部标题。
+        # 同时校验每个切片的首标题，避免章节键错误地指向其他正文。
         for section in sections:
             if section["chapter_key"] == "preamble":
                 continue

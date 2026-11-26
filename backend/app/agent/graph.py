@@ -7,6 +7,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 
 from app.agent.state import AgentState
+from app.agent.prompts import build_system_prompt
 from app.config import get_settings
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
@@ -43,11 +44,10 @@ def build_graph(
         }
 
     def prepare_messages(state: AgentState):
-        return {"system_prompt": "你是专业的笔记管理助手"}
+        return {"system_prompt": build_system_prompt()}
 
     async def agent(state: AgentState):
         # system prompt 只在调用时临时拼接，不写进 messages：
-        # messages 是追加 reducer，写进去会在每轮对话重复堆积，持久化历史时也会混进去
         messages = state["messages"]
         if system_prompt := state.get("system_prompt"):
             messages = [SystemMessage(system_prompt), *messages]

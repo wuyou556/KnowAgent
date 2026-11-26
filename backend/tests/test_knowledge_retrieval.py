@@ -122,3 +122,21 @@ def test_crud_filters_completed_vectors_and_optional_category():
     query_similar_knowledge_chunks(session, [0.0] * 1024, None, 3)
     global_sql = str(session.statement.compile(dialect=postgresql.dialect()))
     assert "categories.id =" not in global_sql.split("WHERE", 1)[1]
+
+
+def test_retrieval_preserves_chunk_content_longer_than_2000_characters(monkeypatch):
+    chunk_id = uuid4()
+    long_content = "知识内容" * 700
+    row = _row(chunk_id, 0.95)
+    row.KnowledgeChunk.content = long_content
+
+    async def embed_queries(self, queries):
+        return [[1.0]]
+
+    monkeypatch.setattr("app.services.knowledge_retrieval_service.EmbeddingsService.embed_queries", embed_queries)
+    monkeypatch.setattr("app.services.knowledge_retrieval_service.query_similar_knowledge_chunks", lambda *args: [row])
+
+    result = __import__("asyncio").run(
+        KnowledgeRetrievalService(object()).retrieve(["问题"], None, 5)
+    )
+    assert result.items[0].content == long_content
