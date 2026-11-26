@@ -178,7 +178,7 @@ def build_graph(
     )
 
     builder.add_edge("validate_tool_calls", "tools")
-    builder.add_edge("tools", "agent")
+    builder.add_edge("tools", "prepare_messages")
     builder.add_edge("post_process", END)
 
     return builder.compile(checkpointer=checkpointer)
