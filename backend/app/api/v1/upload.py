@@ -1,4 +1,5 @@
 from app.api.v1.auth import get_current_user
+from app.api.v1.upload_validation import validate_upload
 from app.models.auth import User
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
@@ -57,6 +58,9 @@ async def upload_markdown(
 
     # 5. 调用 Service
     service = KnowledgeService(db, user.id)
+    error = validate_upload(service, file.filename, content)
+    if error is not None:
+        return error
     source = await service.upload_markdown(
         filename=file.filename,
         file_content=content,

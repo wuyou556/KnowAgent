@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
-from app.exceptions import LLMError, ValidationError
+from app.exceptions import ConflictError
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
@@ -134,7 +134,7 @@ def test_retryable_succeeds_on_third_attempt():
     def flaky(args):
         attempts["n"] += 1
         if attempts["n"] < 3:
-            raise LLMError("限流")  # retryable=True 的临时故障
+            raise TimeoutError("超时")  # 仅在工具允许重试时重试
         return "ok"
 
     registry = ToolRegistry()
@@ -150,7 +150,7 @@ def test_non_retryable_tool_fails_once():
 
     def flaky(args):
         attempts["n"] += 1
-        raise LLMError("限流")
+        raise TimeoutError("超时")
 
     registry = ToolRegistry()
     registry.register(_spec(executor=flaky, retryable=False))
@@ -165,7 +165,7 @@ def test_non_retryable_exception_not_retried():
 
     def flaky(args):
         attempts["n"] += 1
-        raise ValidationError("参数非法")  # retryable=False 的业务错误
+        raise ConflictError("资源状态冲突")
 
     registry = ToolRegistry()
     registry.register(_spec(executor=flaky, retryable=True))

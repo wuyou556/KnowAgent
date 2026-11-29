@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import get_current_user
+from app.api.v1.upload_validation import validate_upload
 from app.database import get_db
 from app.models.auth import User
 from app.models.knowledge import KnowledgeSource
@@ -36,6 +37,9 @@ async def upload_attachment(session_id: UUID, file: UploadFile = File(...),
     service = AgentAttachmentService(db, user.id, session_id)
     service._assert_session()
     content = await file.read(KnowledgeService.MAX_FILE_SIZE + 1)
+    error = validate_upload(service.knowledge, file.filename or "", content)
+    if error is not None:
+        return error
     attachment = await service.upload(file.filename or "", content)
     return _response(db, user.id, attachment)
 

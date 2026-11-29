@@ -13,7 +13,6 @@ from pydantic import BaseModel
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
 from app.config import get_settings
-from app.exceptions import LLMError
 from app.tools.executor import ToolExecutor
 from app.tools.graph_tool import make_graph_tool
 from app.tools.registry import ToolRegistry
@@ -300,7 +299,7 @@ def test_defaults_preserve_safe_execution_policy():
     assert spec.retryable is False
 
 
-@pytest.mark.parametrize("error", [TimeoutError("temporary timeout"), LLMError("temporary upstream failure")])
+@pytest.mark.parametrize("error", [TimeoutError("temporary timeout"), RuntimeError("temporary upstream failure")])
 def test_retryable_child_errors_do_not_restart_whole_graph(error):
     trace, attempts = [], []
 

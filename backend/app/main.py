@@ -12,8 +12,7 @@ from app.config import get_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
 from app.api.v1 import api_router
-from app.exceptions import (KnowAgentError, ConflictError, DuplicateError, LLMError, LLMOutputError,
-                             NotFoundError, StorageError, ValidationError)
+from app.exceptions import KnowAgentError, ConflictError, DuplicateError, NotFoundError
 
 settings = get_settings()
 
@@ -86,12 +85,8 @@ async def health_check():
 # 异常处理
 _STATUS_MAP = {
     ConflictError: 409,
-    ValidationError: 400,
     DuplicateError: 409,
     NotFoundError: 404,
-    StorageError: 500,
-    LLMError: 502,
-    LLMOutputError: 422,
 }
 
 def _resolve_status(exc: KnowAgentError) -> int:
@@ -104,16 +99,7 @@ def _resolve_status(exc: KnowAgentError) -> int:
 @app.exception_handler(KnowAgentError)
 async def knowagent_error_handler(request: Request, exc: KnowAgentError):
     status = _resolve_status(exc)
-    # 可重试 = 临时故障（磁盘、上游 LLM），值得 warning；
-    # 不可重试基本是客户端输入问题，info 即可，别淹没真正的问题。
-    if exc.retryable:
-        logger.warning(
-            "业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message
-        )
-    else:
-        logger.info(
-            "业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message
-        )
+    logger.info("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
     body = {
         "success": False,
         "error_code": exc.code,
@@ -121,11 +107,6 @@ async def knowagent_error_handler(request: Request, exc: KnowAgentError):
     }
     if isinstance(exc, DuplicateError):
         body["existing_filename"] = exc.existing_filename
-
-    if exc.retryable:
-        logger.warning("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
-    else:
-        logger.info("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
 
     return JSONResponse(status_code=status, content=body)
 

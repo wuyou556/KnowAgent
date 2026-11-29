@@ -25,8 +25,6 @@ from app.services.chunk_service import rebuild_knowledge_point_chunks
 from app.exceptions import (
     DuplicateError,
     NotFoundError,
-    StorageError,
-    ValidationError,
     ConflictError,
 )
 from app.schemas.knowledge_point import (
@@ -60,7 +58,7 @@ class LocalFileStorage:
     def _path(self, object_key: str) -> Path:
         path = (self.base_dir / object_key).resolve()
         if not path.is_relative_to(self.base_dir):
-            raise StorageError("文件路径无效")
+            raise ValueError("文件路径无效")
         return path
 
     @staticmethod
@@ -78,10 +76,6 @@ class LocalFileStorage:
 
     async def read(self, object_key: str) -> bytes:
         full_path = self._path(object_key)
-        if not full_path.exists():
-            # NotFoundError 而非 FileNotFoundError：文件丢了重试一万次也还是没有，
-            # retryable=False 让 worker 直接判终态，不白烧三次重试。
-            raise NotFoundError(f"文件不存在: {object_key}")
         return await asyncio.to_thread(full_path.read_bytes)
 
     async def delete(self, object_key: str) -> None:
@@ -144,10 +138,7 @@ class KnowledgeService:
                 )
                 object_key = f"users/{self.user_id}/{object_key}"
                 created_object_keys.append(object_key)
-                try:
-                    self.storage.save_sync(object_key, content_bytes)
-                except OSError as exc:
-                    raise StorageError("知识点 Markdown 文件存储失败") from exc
+                self.storage.save_sync(object_key, content_bytes)
 
                 create_knowledge_point(
                     db=self.db,
@@ -186,12 +177,7 @@ class KnowledgeService:
 
         # 3. 生成路径并保存文件
         object_key = f"users/{self.user_id}/{self.storage.generate_object_key(filename, content_hash)}"
-        try:
-            await self.storage.save(object_key, file_content)
-        except Exception as e:
-            # 不把 str(e) 放进 message —— 它会进 HTTP 响应，可能带磁盘路径。
-            # 原始异常靠 from e 挂在 __cause__ 上，logger.exception 能打出全栈。
-            raise StorageError("文件存储失败") from e
+        await self.storage.save(object_key, file_content)
 
         # 4. 写数据库（所有 DB 操作串在一次 to_thread 里）
         now = datetime.now(timezone.utc)
@@ -219,9 +205,8 @@ class KnowledgeService:
                     f"文件内容已存在（已有文件: {existing.name}）",
                     existing_filename=existing.name,
                 )
-            # 罕见竞态：唯一约束报冲突，但按 hash 又查不到记录。
-            # retryable=True，语义上"请重试"是对的。
-            raise StorageError("数据库写入冲突，请重试")
+            # 未确认内容重复时保留原始数据库异常。
+            raise
 
         return source
 
@@ -230,7 +215,7 @@ class KnowledgeService:
         if not source:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
-            raise ValidationError(f"当前状态 {source.parse_status}，无法确认")
+            raise ConflictError(f"当前状态 {source.parse_status}，无法确认")
         parsed = parsed_input if isinstance(parsed_input, ParsedKnowledge) else ParsedKnowledge.model_validate(parsed_input)
         created_object_keys: list[str] = []
         try:
@@ -255,7 +240,7 @@ class KnowledgeService:
         if not source:
             raise NotFoundError(f"source 不存在：{source_id}")
         if source.parse_status != "awaiting_confirm":
-            raise ValidationError(f"当前状态 {source.parse_status}，无法拒绝")
+            raise ConflictError(f"当前状态 {source.parse_status}，无法拒绝")
         source.parse_status = "rejected"
         source.parsed_result = None
         self.db.commit()
@@ -274,14 +259,11 @@ class KnowledgeService:
         point = get_knowledge_point_by_id(self.db, kp_id, self.user_id)
         if point is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
-        try:
-            sections = extract_markdown_sections(point.content or "")
-        except ValueError:
-            raise ValidationError("知识点 Markdown 目录无法解析") from None
+        sections = extract_markdown_sections(point.content or "")
         titles = point.content_titles or []
         actual_titles = extract_content_titles(point.content or "")
         if titles != actual_titles:
-            raise ValidationError("知识点目录与 Markdown 内容不一致，请先更新知识点")
+            raise ValueError("知识点目录与 Markdown 内容不一致，请先更新知识点")
         # 分段只按一级、二级标题切片，因此目录一致性应校验正文中的全部标题。
         # 同时校验每个切片的首标题，避免章节键错误地指向其他正文。
         for section in sections:
@@ -291,7 +273,7 @@ class KnowledgeService:
             if not section_titles or any(
                 section_titles[0][field] != section[field] for field in ("title", "level")
             ):
-                raise ValidationError("知识点 Markdown 目录无法解析")
+                raise ValueError("知识点 Markdown 目录无法解析")
         return point, sections
 
     def get_knowledge_outline(self, kp_id) -> dict:
@@ -310,7 +292,7 @@ class KnowledgeService:
         by_key = {section["chapter_key"]: section for section in sections}
         missing = [key for key in chapter_keys if key not in by_key]
         if missing:
-            raise ValidationError(f"章节不存在：{', '.join(missing)}")
+            raise ValueError(f"章节不存在：{', '.join(missing)}")
         return {"id": point.id, "name": point.title, "full_title": point.full_title,
                 "object_key": point.object_key,
                 "chapters": [{"chapter_key": key, "title": by_key[key]["title"] or "前言",
@@ -344,7 +326,7 @@ class KnowledgeService:
             raise NotFoundError(f"知识点不存在：{kp_id}")
         point, category, source = row
         if category is None:
-            raise ValidationError("只有 KnowledgePoint 支持详情查询")
+            raise ValueError("只有 KnowledgePoint 支持详情查询")
         return KnowledgePointDetailResult(
             source_id=point.source_id,
             id=point.id,
@@ -406,27 +388,24 @@ class KnowledgeService:
 
     def _validate_filename(self, filename: str) -> None:
         if not filename:
-            raise ValidationError("文件名为空")
+            raise ValueError("文件名为空")
         file_ext = Path(filename).suffix.lower()
         if not file_ext or file_ext not in self.ALLOWED_EXTENSIONS:
-            raise ValidationError(
+            raise ValueError(
                 f"不支持的文件类型。仅支持 {', '.join(self.ALLOWED_EXTENSIONS)}"
             )
 
     def _validate_size(self, content: bytes) -> None:
         size = len(content)
         if size == 0:
-            raise ValidationError("文件为空")
+            raise ValueError("文件为空")
         if size > self.MAX_FILE_SIZE:
-            raise ValidationError(
+            raise ValueError(
                 f"文件过大，最大支持 {self.MAX_FILE_SIZE // 1024 // 1024}MB"
             )
 
     def _validate_encoding(self, content: bytes) -> str:
-        try:
-            return content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise ValidationError("文件编码错误，请使用 UTF-8 编码")
+        return content.decode("utf-8")
 
     def _calculate_hash(self, content: bytes) -> str:
         return hashlib.sha256(content).hexdigest()

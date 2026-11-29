@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.exc import OperationalError
 
 from app.agent.graph import build_graph
-from app.exceptions import LLMError, NotFoundError, ValidationError as BusinessValidationError
+from app.exceptions import ConflictError, NotFoundError
 from app.tools.executor import ToolExecutor
 from app.tools.knowledge.tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
@@ -61,8 +61,8 @@ def test_数据库异常隐藏细节并记录堆栈(caplog):
 
 @pytest.mark.parametrize("error,expected", [
     (NotFoundError("内部路径或私密标识"), "请求的资源不存在。"),
-    (BusinessValidationError("私密参数"), "请求不符合业务要求，请检查参数或资源状态。"),
-    (LLMError("私密上游信息"), "工具业务处理失败，请稍后重试。"),
+    (ConflictError("私密参数"), "请求与当前资源状态冲突。"),
+    (RuntimeError("私密上游信息"), "工具暂时不可用，请稍后重试。"),
 ])
 def test_业务错误采用固定安全文案(error, expected):
     def 失败(args):

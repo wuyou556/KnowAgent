@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.exceptions import ConflictError, LLMError, ValidationError
+from app.exceptions import ConflictError
 from app.models.knowledge import Category, KnowledgePoint, KnowledgeSource
 from app.schemas.knowledge_parse import ParsedKnowledge
 from app.services.knowledge_service import KnowledgeService, LocalFileStorage
@@ -48,7 +48,7 @@ def run_parse(monkeypatch, markdown, parser, categories=()):
     monkeypatch.setattr('app.services.llm_parse_service.save_parsed_result',
                         lambda db, source_id, draft: result.update(draft))
     service = ParseService(DB(categories), parser=parser, storage=Storage(markdown))
-    asyncio.run(service.parse(SimpleNamespace(id=uuid4(), name='doc.md', object_key='source.md')))
+    asyncio.run(service.parse(SimpleNamespace(id=uuid4(), user_id=uuid4(), name='doc.md', object_key='source.md')))
     return result
 
 
@@ -97,13 +97,20 @@ def test_structure_fallback_skips_classifier(monkeypatch):
     assert result['parse_method'] == 'full_text_fallback' and not parser.calls
 
 
+def test_模型调用值错误不触发兜底(monkeypatch):
+    parser = Parser(error=ValueError("模型调用参数错误"))
+    with pytest.raises(ValueError, match="模型调用参数错误"):
+        run_parse(monkeypatch, "## 标题\n正文", parser)
+    assert not parser.fallback
+
+
 def test_network_failure_and_limits_do_not_trigger_fallback(monkeypatch):
     parser = Parser(error=TimeoutError('timeout'))
-    with pytest.raises(LLMError): run_parse(monkeypatch, '## A\ntext', parser)
+    with pytest.raises(TimeoutError): run_parse(monkeypatch, '## A\ntext', parser)
     assert not parser.fallback
     parser = Parser([])
-    with pytest.raises(ValidationError): run_parse(monkeypatch, ''.join(f'## {i}\nx\n' for i in range(201)), parser)
-    with pytest.raises(ValidationError): run_parse(monkeypatch, '# title\n' + 'a' * 65536, parser)
+    with pytest.raises(ValueError): run_parse(monkeypatch, ''.join(f'## {i}\nx\n' for i in range(201)), parser)
+    with pytest.raises(ValueError): run_parse(monkeypatch, '# title\n' + 'a' * 65536, parser)
     assert not parser.calls and not parser.fallback
 
 
@@ -181,8 +188,8 @@ def test_missing_category_and_duplicate_names_preserve_draft(isolated_pg, tmp_pa
 def test_limits_for_categories_and_prompt_bytes(monkeypatch):
     parser = Parser([])
     categories = [SimpleNamespace(id=uuid4(), title=f'Category {i}') for i in range(201)]
-    with pytest.raises(ValidationError): run_parse(monkeypatch, '## A\nx', parser, categories)
-    with pytest.raises(ValidationError): run_parse(monkeypatch, '## ' + 'x' * (32 * 1024) + '\ntext', parser)
+    with pytest.raises(ValueError): run_parse(monkeypatch, '## A\nx', parser, categories)
+    with pytest.raises(ValueError): run_parse(monkeypatch, '## ' + 'x' * (32 * 1024) + '\ntext', parser)
     assert not parser.calls and not parser.fallback
 
 

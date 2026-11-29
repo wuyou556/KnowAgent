@@ -17,11 +17,7 @@ from fastapi.testclient import TestClient
 from app.exceptions import (
     DuplicateError,
     KnowAgentError,
-    LLMError,
-    LLMOutputError,
     NotFoundError,
-    StorageError,
-    ValidationError,
 )
 from app.main import knowagent_error_handler, unhandled_error_handler
 
@@ -53,11 +49,7 @@ def make_client(exc: Exception) -> TestClient:
 @pytest.mark.parametrize(
     "exc, expected_status, expected_code",
     [
-        (ValidationError("文件为空"), 400, "VALIDATION_ERROR"),
         (NotFoundError("source 不存在"), 404, "NOT_FOUND"),
-        (LLMOutputError("解析结果为空"), 422, "LLM_OUTPUT_ERROR"),
-        (StorageError("文件存储失败"), 500, "STORAGE_ERROR"),
-        (LLMError("DeepSeek 超时"), 502, "LLM_ERROR"),
     ],
 )
 def test_domain_exception_maps_to_status_and_code(exc, expected_status, expected_code):

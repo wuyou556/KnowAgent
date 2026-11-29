@@ -9,8 +9,11 @@ from app.models.knowledge import KnowledgeSource, Category
 from app.services.knowledge_service import LocalFileStorage
 from app.crud.task import save_parsed_result
 from app.config import get_settings
-from app.exceptions import KnowAgentError, LLMError, LLMOutputError, ValidationError
 from app.schemas.knowledge_parse import ParsedKnowledge, CategoryDraft, KnowledgePointDraft
+
+class LLMOutputError(Exception):
+    """模型输出不符合解析约定。"""
+
 
 MAX_HEADINGS = 200
 MAX_CATEGORIES = 200
@@ -50,45 +53,35 @@ class ParseService:
 
     async def _fallback(self, text, candidates, reason):
         if len(text.encode('utf-8')) > MAX_FALLBACK_BYTES:
-            raise ValidationError('全文兜底正文超过 64 KiB 上限')
-        try:
-            parsed = await self.parser.parse_markdown(text, candidates)
-            parsed = ParsedKnowledge.model_validate(parsed)
-            if not parsed.categories:
-                raise LLMOutputError('兜底解析结果为空')
-            check_categories(parsed.categories, candidates)
-        except KnowAgentError:
-            raise
-        except (PydanticValidationError, OutputParserException, json.JSONDecodeError) as exc:
-            raise LLMOutputError('兜底 LLM 返回结构不符合要求') from exc
-        except Exception as exc:
-            raise LLMError('兜底 LLM 调用失败') from exc
+            raise ValueError('全文兜底正文超过 64 KiB 上限')
+        parsed = await self.parser.parse_markdown(text, candidates)
+        parsed = ParsedKnowledge.model_validate(parsed)
+        if not parsed.categories:
+            raise LLMOutputError('兜底解析结果为空')
+        check_categories(parsed.categories, candidates)
         return parsed, 'full_text_fallback', reason
 
     async def parse(self, source: KnowledgeSource) -> None:
         raw = await self.storage.read(source.object_key)
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError as exc:
-            raise ValidationError(f'{source.name} 解码失败，请检查源文件编码是否为 utf-8 格式') from exc
+        text = raw.decode('utf-8')
         rows = self.db.execute(select(Category.id, Category.title)
                                .where(Category.user_id == source.user_id)
                                .order_by(Category.title, Category.id)).all()
         candidates = [{'id': str(row.id), 'title': row.title} for row in rows]
         if len(candidates) > MAX_CATEGORIES:
-            raise ValidationError('已有分类超过 200 个上限')
+            raise ValueError('已有分类超过 200 个上限')
         try:
             headings = split_h2_document(text)
         except UnsafeMarkdown as exc:
             parsed, method, reason = await self._fallback(text, candidates, str(exc))
         else:
             if len(headings) > MAX_HEADINGS:
-                raise ValidationError('H2 标题超过 200 个上限')
+                raise ValueError('H2 标题超过 200 个上限')
             payload = {'filename': source.name, 'headings': [
                 {k: h[k] for k in ('heading_id', 'level', 'title', 'path', 'order')} for h in headings],
                 'categories': candidates}
             if len(json.dumps(payload, ensure_ascii=False).encode('utf-8')) > MAX_PROMPT_BYTES:
-                raise ValidationError('分类数据超过 32 KiB 上限')
+                raise ValueError('分类数据超过 32 KiB 上限')
             try:
                 result = Classifications.model_validate(await self.parser.classify_headings(payload))
                 expected = {h['heading_id'] for h in headings}
@@ -118,12 +111,8 @@ class ParseService:
                 parsed = ParsedKnowledge(categories=list(groups.values()))
                 check_categories(parsed.categories, candidates)
                 method, reason = 'heading_classification', None
-            except (PydanticValidationError, OutputParserException, LLMOutputError, ValueError) as exc:
+            except (PydanticValidationError, OutputParserException, LLMOutputError) as exc:
                 parsed, method, reason = await self._fallback(text, candidates, f'分类结果无效: {exc}')
-            except KnowAgentError:
-                raise
-            except Exception as exc:
-                raise LLMError(f'分类 LLM 调用失败: {source.name}') from exc
         draft = parsed.model_dump(mode='json')
         draft.update(parse_method=method, fallback_reason=reason)
         save_parsed_result(self.db, source.id, draft)

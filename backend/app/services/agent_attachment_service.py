@@ -77,7 +77,7 @@ class AgentAttachmentService:
             return source
         path = self.knowledge.storage._path(attachment.object_key)
         if not path.is_file():
-            raise NotFoundError("附件文件不存在")
+            raise FileNotFoundError("附件文件不存在")
         source = KnowledgeSource(id=uuid4(), user_id=self.user_id, name=attachment.filename,
             source_type="markdown", content_hash=attachment.content_hash,
             object_key=attachment.object_key, file_size=path.stat().st_size,
@@ -88,7 +88,9 @@ class AgentAttachmentService:
             attachment.source_id = source.id
             self.db.commit()
             self.db.refresh(source)
-        except IntegrityError:
+        except IntegrityError as exc:
             self.db.rollback()
-            raise ConflictError("文件内容已存在，请查看已有知识来源") from None
+            if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_source_user_hash":
+                raise ConflictError("文件内容已存在，请查看已有知识来源") from exc
+            raise
         return source

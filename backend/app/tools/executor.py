@@ -10,7 +10,6 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from app.exceptions import ConflictError, KnowAgentError, NotFoundError
-from app.exceptions import ValidationError as BusinessValidationError
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolResult
 
@@ -89,8 +88,6 @@ class ToolExecutor:
         # 仅使用固定文案，不将业务异常中可能包含的用户输入或内部信息返回模型。
         if isinstance(exc, NotFoundError):
             return "请求的资源不存在。"
-        if isinstance(exc, BusinessValidationError):
-            return "请求不符合业务要求，请检查参数或资源状态。"
         if isinstance(exc, ConflictError):
             return "请求与当前资源状态冲突。"
         return "工具业务处理失败，请稍后重试。"
@@ -109,8 +106,6 @@ class ToolExecutor:
             return False
         if isinstance(exc, TimeoutError):
             return True
-        if isinstance(exc, KnowAgentError):
-            return exc.retryable
         return False
 
     def _to_content(self, result: Any) -> str:

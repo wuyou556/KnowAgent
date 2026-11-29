@@ -300,7 +300,7 @@ def test_rate_limit_uses_rolling_window(environment):
 
 def test_agent_attachment_is_scoped_to_user_and_session(environment):
     from uuid import UUID
-    from app.exceptions import NotFoundError, ValidationError
+    from app.exceptions import NotFoundError
     from app.services.agent_attachment_service import AgentAttachmentService
 
     a, b = client(), client()
@@ -319,7 +319,7 @@ def test_agent_attachment_is_scoped_to_user_and_session(environment):
             AgentAttachmentService(db, UUID(ub['id']), UUID(sid_a)).get(attachment.id)
         with pytest.raises(NotFoundError):
             AgentAttachmentService(db, UUID(ub['id']), UUID(sid_b)).get(attachment.id)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError):
             asyncio.run(service.upload('笔记.txt', b'content'))
 
 
