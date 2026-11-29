@@ -104,7 +104,7 @@ Agent 使用 PostgreSQL Checkpointer 保存 Graph State、工具调用链和执�
 在 `backend/.env` 中配置（可参考 `.env.example`）：
 
 ```dotenv
-AGENT_CHECKPOINT_DATABASE_URL=postgresql://knowagent:knowagent123@localhost:5432/knowagent_multi
+AGENT_CHECKPOINT_DATABASE_URL=postgresql://knowagent:knowagent123@localhost:5432/knowagent
 AGENT_CHECKPOINT_CONNECT_TIMEOUT=5
 ```
 

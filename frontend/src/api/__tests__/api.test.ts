@@ -1,10 +1,9 @@
-import { AxiosError, CanceledError, type AxiosProgressEvent, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
+import { AxiosError, CanceledError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiClient } from '../client'
 import { getKnowledgePoint, getKnowledgeTree } from '../knowledge'
 import { confirmSource, getSourceResult, getSourceStatus, rejectSource } from '../sources'
-import { uploadMarkdown } from '../upload'
 import { ApiError, responseToApiError, toApiError } from '../../utils/errors'
 
 const statusResponse = {
@@ -29,35 +28,6 @@ afterEach(() => {
 })
 
 describe('real API methods', () => {
-  it('uses the upload path, multipart file field, progress callback and abort signal', async () => {
-    const requestSpy = vi.spyOn(apiClient, 'request').mockResolvedValue(mockResponse({
-      success: true,
-      message: 'ok',
-      source_id: 'source-1',
-      filename: 'note.md',
-      size: 100,
-      content_hash: 'hash',
-      parse_status: 'pending',
-      created_at: '2026-10-27T00:00:00Z',
-    }))
-    const file = new File(['# note'], 'note.md', { type: 'text/markdown' })
-    const controller = new AbortController()
-    const progress = vi.fn()
-
-    await uploadMarkdown(file, { signal: controller.signal, onProgress: progress })
-
-    const config = requestSpy.mock.calls[0][0]
-    expect(config.method).toBe('POST')
-    expect(config.url).toBe('/upload/markdown')
-    expect(config.signal).toBe(controller.signal)
-    expect(config.data).toBeInstanceOf(FormData)
-    expect((config.data as FormData).get('file')).toBe(file)
-    expect(config.headers).toBeUndefined()
-
-    config.onUploadProgress?.({ loaded: 50, total: 100, progress: 0.5 } as AxiosProgressEvent)
-    expect(progress).toHaveBeenCalledWith({ loaded: 50, total: 100, percentage: 50 })
-  })
-
   it('maps every source and knowledge API to the recorded method and path', async () => {
     const requestSpy = vi.spyOn(apiClient, 'request')
       .mockResolvedValueOnce(mockResponse(statusResponse))

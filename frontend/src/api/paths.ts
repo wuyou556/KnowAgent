@@ -1,5 +1,4 @@
 export const apiPaths = {
-  uploadMarkdown: '/upload/markdown',
   sources: '/sources',
   sourceStatus: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}`,
   sourceResult: (sourceId: string) => `/sources/${encodeURIComponent(sourceId)}/result`,

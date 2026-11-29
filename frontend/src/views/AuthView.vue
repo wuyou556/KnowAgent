@@ -28,8 +28,8 @@ async function submit() {
   error.value = ''
   try {
     await submitAuth(isRegister.value ? 'register' : 'login', username.value, password.value)
-    const target = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await router.replace(target.startsWith('/') && !target.startsWith('//') ? target : '/')
+    const target = typeof route.query.redirect === 'string' ? route.query.redirect : '/agent'
+    await router.replace(target.startsWith('/') && !target.startsWith('//') ? target : '/agent')
   } catch (e) { error.value = e instanceof Error ? e.message : '认证失败，请稍后重试' }
   finally { pending.value = false; password.value = '' }
 }

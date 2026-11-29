@@ -4,7 +4,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('../views/AuthView.vue'), meta: { title: '登录', public: true } },
   { path: '/register', name: 'register', component: () => import('../views/AuthView.vue'), meta: { title: '注册', public: true } },
-  { path: '/', name: 'home', component: () => import('../views/HomeView.vue'), meta: { title: '首页' } },
+  { path: '/', redirect: '/agent' },
   { path: '/agent', name: 'agent', component: () => import('../views/AgentView.vue'), meta: { title: 'AI 助手' } },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue'), meta: { title: '知识库' } },
   { path: '/upload', redirect: '/agent' },
@@ -17,7 +17,7 @@ const router = createRouter({ history: createWebHistory(), routes, scrollBehavio
 router.beforeEach(async (to) => {
   if (!auth.checked) await refreshAuth()
   if (!to.meta.public && !auth.user) return { name: 'login', query: { redirect: to.fullPath } }
-  if (to.meta.public && auth.user) return { name: 'home' }
+  if (to.meta.public && auth.user) return { name: 'agent' }
 })
 window.addEventListener('knowagent-auth-invalid', () => {
   if (router.currentRoute.value.meta.public) return
@@ -25,7 +25,7 @@ window.addEventListener('knowagent-auth-invalid', () => {
 })
 window.addEventListener('knowagent-auth-refreshed', () => {
   if (!auth.user && !router.currentRoute.value.meta.public) void router.replace({ name: 'login' })
-  else if (auth.user && router.currentRoute.value.meta.public) void router.replace({ name: 'home' })
+  else if (auth.user && router.currentRoute.value.meta.public) void router.replace({ name: 'agent' })
 })
 router.afterEach((to) => { document.title = `${String(to.meta.title || 'KnowAgent')} · KnowAgent` })
 export default router

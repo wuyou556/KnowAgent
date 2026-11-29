@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     SKILLS_SNAPSHOT_DIR: str = str(BASE_DIR.parent / "skill_snapshots")
 
     # 数据库配置
-    DATABASE_URL: str = "postgresql+psycopg://knowagent:knowagent123@localhost:5432/knowagent_multi"
+    DATABASE_URL: str = "postgresql+psycopg://knowagent:knowagent123@localhost:5432/knowagent"
 
     # DeepSeek API 配置
     DEEPSEEK_API_KEY: str = ""
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     AGENT_TEMPERATURE: float = 0.4
     AGENT_MAX_TOOL_CALLS: int = 8   # 单轮任务最大工具调用次数
     # psycopg URI，与 SQLAlchemy 的 DATABASE_URL 分开配置
-    AGENT_CHECKPOINT_DATABASE_URL: str = "postgresql://knowagent:knowagent123@localhost:5432/knowagent_multi"
+    AGENT_CHECKPOINT_DATABASE_URL: str = "postgresql://knowagent:knowagent123@localhost:5432/knowagent"
     AGENT_CHECKPOINT_CONNECT_TIMEOUT: int = Field(default=5, gt=0)
 
     @field_validator("AGENT_CHECKPOINT_DATABASE_URL")
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     QWEN_EMBEDDING_MODEL: str = "qwen3.7-text-embedding-flash"
 
     # 本地存储配置（绝对路径）
-    UPLOAD_DIR: str = str(BASE_DIR / "uploads_multi")
+    UPLOAD_DIR: str = str(BASE_DIR / "uploads")
 
 
 @lru_cache()

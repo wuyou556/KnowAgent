@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell" @keydown.esc="sidebarOpen = false">
-    <template v-if="route.name === 'home' || route.name === 'agent'">
+    <template v-if="route.name === 'agent'">
       <RouterView :key="route.path" />
     </template>
     <template v-else>

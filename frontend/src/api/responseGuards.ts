@@ -1,6 +1,6 @@
 import { ApiError } from '../utils/errors'
 import type { KnowledgePointNode, KnowledgeTreeResponse, KnowledgePointDetail, KnowledgeSourceSummary } from '../types/knowledge'
-import type { SourceDetailResponse, SourceListResponse, SourceStatusResponse, UploadResponse } from '../types/source'
+import type { SourceDetailResponse, SourceListResponse, SourceStatusResponse } from '../types/source'
 
 function invalidResponse(field: string): ApiError {
   return new ApiError({
@@ -28,21 +28,6 @@ function integer(value: unknown, field: string): number {
 function array(value: unknown, field: string): unknown[] {
   if (!Array.isArray(value)) throw invalidResponse(field)
   return value
-}
-
-export function assertUploadResponse(value: unknown): UploadResponse {
-  const data = record(value, 'upload')
-  if (data.success !== true) throw invalidResponse('success')
-  return {
-    success: data.success,
-    message: string(data.message, 'message'),
-    source_id: string(data.source_id, 'source_id'),
-    filename: string(data.filename, 'filename'),
-    size: integer(data.size, 'size'),
-    content_hash: string(data.content_hash, 'content_hash'),
-    parse_status: string(data.parse_status, 'parse_status'),
-    created_at: string(data.created_at, 'created_at'),
-  }
 }
 
 export function assertSourceStatusResponse(value: unknown): SourceStatusResponse {
