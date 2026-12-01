@@ -20,7 +20,7 @@ def get_knowledge_tree(db: Session = Depends(get_db), user: User = Depends(get_c
 @router.get(
     "/{knowledge_point_id}",
     response_model=KnowledgePointDetailResult,
-    summary="读取知识点完整 Markdown 和来源",
+    summary="读取知识点完整 Markdown",
 )
 def get_knowledge_point_detail(knowledge_point_id: UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return KnowledgeService(db, user.id).get_knowledge_point_detail(knowledge_point_id)

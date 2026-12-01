@@ -48,12 +48,31 @@ class ChatRequest(BaseModel):
         return value
 
 
+class MessageAttachment(BaseModel):
+    """历史消息中可公开给前端的附件信息。"""
+
+    filename: str
+    size: int = Field(gt=0)
+
+
+class MessageDraft(BaseModel):
+    """历史消息中可编辑的草稿卡片。"""
+
+    markdown: str
+    revision: int = Field(ge=1)
+    status: Literal["awaiting_review", "importing", "completed", "failed", "cancelled"]
+    error: str | None
+    confirmed_revision: int | None = Field(default=None, ge=1)
+
+
 class HistoryMessage(BaseModel):
     message_id: UUID
     turn_id: UUID
     role: Literal["user", "assistant"]
     content: str
     created_at: datetime
+    attachment: MessageAttachment | None = None
+    draft: MessageDraft | None = None
 
 
 class HistoryResponse(BaseModel):
@@ -64,3 +83,28 @@ class HistoryResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     messages: list[HistoryMessage]
+
+
+class DraftUpdateRequest(BaseModel):
+    """保存用户编辑后的草稿内容。revision 必须是当前版本。"""
+
+    markdown: str = Field(min_length=1, max_length=2_000_000)
+    revision: int = Field(ge=1)
+
+    @field_validator("markdown")
+    @classmethod
+    def reject_blank_markdown(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("草稿内容不能为空")
+        return value
+
+
+class DraftResponse(BaseModel):
+    message_id: UUID
+    draft: MessageDraft
+
+
+class DraftConfirmRequest(BaseModel):
+    """确认当前版本的消息草稿并写入知识库。"""
+
+    revision: int = Field(ge=1)

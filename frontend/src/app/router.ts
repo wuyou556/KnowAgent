@@ -7,9 +7,6 @@ const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/agent' },
   { path: '/agent', name: 'agent', component: () => import('../views/AgentView.vue'), meta: { title: 'AI 助手' } },
   { path: '/knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue'), meta: { title: '知识库' } },
-  { path: '/upload', redirect: '/agent' },
-  { path: '/sources/:sourceId', name: 'source-status', component: () => import('../views/SourceStatusView.vue'), meta: { title: '解析状态' } },
-  { path: '/sources/:sourceId/confirm', name: 'source-confirm', component: () => import('../views/SourceConfirmView.vue'), meta: { title: '确认解析草稿' } },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('../views/NotFoundView.vue'), meta: { title: '页面不存在' } },
 ]
 

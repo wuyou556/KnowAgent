@@ -3,13 +3,16 @@ export type AgentEvent =
   | { type: 'message_delta'; data: { content: string } }
   | { type: 'tool_started'; data: { tool: string; call_id: string } }
   | { type: 'tool_completed'; data: { tool: string; call_id: string; ok: boolean } }
+  | { type: 'draft_ready'; data: { message_id?: string; revision?: number; status?: string; draft_markdown?: string } }
   | { type: 'agent_completed'; data: { final_response: string } }
   | { type: 'agent_error'; data: { code: string; message: string } }
 
 export interface AgentSession { session_id: string; title: string | null; created_at: string; updated_at: string }
 export interface AgentSessionListItem extends AgentSession { last_message_preview: string | null; last_message_at: string | null }
 export interface AgentSessionListResponse { items: AgentSessionListItem[]; total: number; page: number; page_size: number }
-export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; created_at: string }
+export interface MessageAttachment { filename: string; size: number }
+export interface MessageDraft { markdown: string; revision: number; status: 'awaiting_review' | 'importing' | 'completed' | 'failed' | 'cancelled'; error: string | null; confirmed_revision: number | null }
+export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null }
 export interface HistoryResponse extends AgentSession { messages: HistoryMessage[]; has_more: boolean; next_cursor: string | null }
 export interface ToolState { id: string; name: string; status: 'running' | 'success' | 'failed' }
-export interface ChatMessage { role: 'user' | 'assistant'; content: string; message_id?: string; turn_id?: string; created_at?: string; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string }
+export interface ChatMessage { role: 'user' | 'assistant'; content: string; message_id?: string; turn_id?: string; created_at?: string; attachment?: MessageAttachment | null; draft?: MessageDraft | null; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string }

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
-from app.models.knowledge import Category, KnowledgeSource, KnowledgePoint
+from app.models.knowledge import Category, KnowledgePoint
 from app.crud.knowledge_point import (
     create_knowledge_point,
     get_knowledge_point_by_id,
@@ -17,23 +17,20 @@ from app.crud.knowledge_point import (
     get_knowledge_point_list,
     search_knowledge_points,
 )
-from app.crud.source import get_source_page
 from app.config import get_settings
 from app.schemas.knowledge_parse import ParsedKnowledge
 from app.utils.markdown import extract_content_titles, extract_markdown_sections
 from app.services.chunk_service import rebuild_knowledge_point_chunks
 from app.exceptions import (
-    DuplicateError,
     NotFoundError,
     ConflictError,
 )
 from app.schemas.knowledge_point import (
-    CategoryTreeItem, KnowledgePointTreeItem, KnowledgeSourceSummary,
+    CategoryTreeItem, KnowledgePointTreeItem,
     KnowledgeTreeResponse,
     KnowledgePointSearchItem, KnowledgePointSearchResult,
     KnowledgePointCategorySummary, KnowledgePointDetailResult,
 )
-from app.schemas.source import SourceListItem, SourceListResponse
 
 # ============ 本地存储工具 ============
 
@@ -107,7 +104,7 @@ class KnowledgeService:
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
     # ---------- 内部工具 ----------
-    def _save_tree(self, source_id: UUID, parsed: ParsedKnowledge, created_object_keys: list[str]) -> None:
+    def _save_tree(self, parsed: ParsedKnowledge, created_object_keys: list[str]) -> None:
         """持久化分类与知识点，并记录需要在事务失败时清理的文件。"""
         for category in parsed.categories:
             if category.category_id is not None:
@@ -144,7 +141,6 @@ class KnowledgeService:
                     db=self.db,
                     user_id=self.user_id,
                     id=point_id,
-                    source_id=source_id,
                     category_id=category_row.id,
                     title=point.title,
                     full_title=f"{category_row.title}/{point.title}",
@@ -155,97 +151,6 @@ class KnowledgeService:
                 rebuild_knowledge_point_chunks(self.db, point_id)
         
     # ---------- 对外接口 ----------
-
-    async def upload_markdown(self, filename: str, file_content: bytes) -> KnowledgeSource:
-        """
-        上传 Markdown 文件
-
-        流程：
-        1. 校验文件名、大小、编码
-        2. 计算哈希
-        3. 上传到存储
-        4. 写数据库（靠 content_hash 唯一约束兜底并发）
-        5. 插入冲突时删除已上传文件，抛出 DuplicateError
-        """
-        # 1. 校验
-        self._validate_filename(filename)
-        self._validate_size(file_content)
-        self._validate_encoding(file_content)
-
-        # 2. 计算哈希
-        content_hash = self._calculate_hash(file_content)
-
-        # 3. 生成路径并保存文件
-        object_key = f"users/{self.user_id}/{self.storage.generate_object_key(filename, content_hash)}"
-        await self.storage.save(object_key, file_content)
-
-        # 4. 写数据库（所有 DB 操作串在一次 to_thread 里）
-        now = datetime.now(timezone.utc)
-        source = KnowledgeSource(
-            user_id=self.user_id,
-            id=uuid4(),
-            name=filename,
-            source_type="markdown",
-            content_hash=content_hash,
-            object_key=object_key,
-            file_size=len(file_content),
-            parse_status="pending",
-            retry_count=0,
-            created_at=now,
-            updated_at=now,
-        )
-        try:
-            source = await asyncio.to_thread(self._persist_source, source)
-        except IntegrityError:
-            # 并发冲突：内容已存在
-            await self.storage.delete(object_key)
-            existing = await asyncio.to_thread(self._find_by_hash, content_hash)
-            if existing:
-                raise DuplicateError(
-                    f"文件内容已存在（已有文件: {existing.name}）",
-                    existing_filename=existing.name,
-                )
-            # 未确认内容重复时保留原始数据库异常。
-            raise
-
-        return source
-
-    def confirm_source(self, source_id, parsed_input) -> KnowledgeSource:
-        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id, KnowledgeSource.user_id == self.user_id).with_for_update()).scalar_one_or_none()
-        if not source:
-            raise NotFoundError(f"source 不存在：{source_id}")
-        if source.parse_status != "awaiting_confirm":
-            raise ConflictError(f"当前状态 {source.parse_status}，无法确认")
-        parsed = parsed_input if isinstance(parsed_input, ParsedKnowledge) else ParsedKnowledge.model_validate(parsed_input)
-        created_object_keys: list[str] = []
-        try:
-            self._save_tree(source_id, parsed, created_object_keys)
-            source.parse_status = "confirmed"
-            source.parsed_result = None
-            self.db.commit()
-        except Exception as exc:
-            self.db.rollback()
-            for object_key in created_object_keys:
-                try:
-                    self.storage.delete_sync(object_key)
-                except OSError:
-                    pass
-            if isinstance(exc, IntegrityError) and getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_category_user_normalized_title":
-                raise ConflictError("分类名称已存在，请选择已有分类") from exc
-            raise
-        return source
-
-    def reject_source(self, source_id) -> KnowledgeSource:
-        source = self.db.execute(select(KnowledgeSource).where(KnowledgeSource.id == source_id, KnowledgeSource.user_id == self.user_id)).scalar_one_or_none()
-        if not source:
-            raise NotFoundError(f"source 不存在：{source_id}")
-        if source.parse_status != "awaiting_confirm":
-            raise ConflictError(f"当前状态 {source.parse_status}，无法拒绝")
-        source.parse_status = "rejected"
-        source.parsed_result = None
-        self.db.commit()
-        return source
-
 
     def search_knowledge_points(self, keyword: str) -> KnowledgePointSearchResult:
         rows = search_knowledge_points(self.db, keyword, limit=20, user_id=self.user_id)
@@ -311,7 +216,7 @@ class KnowledgeService:
                 id=category.id,
                 title=category.title,
                 knowledge_points=[
-                    KnowledgePointTreeItem(id=point.id, title=point.title, source_id=point.source_id,
+                    KnowledgePointTreeItem(id=point.id, title=point.title,
                                            full_title=point.full_title, object_key=point.object_key)
                     for point in knowledge_points_by_category.get(category.id, [])
                 ],
@@ -324,64 +229,19 @@ class KnowledgeService:
         row = get_knowledge_point_detail(self.db, kp_id, self.user_id)
         if row is None:
             raise NotFoundError(f"知识点不存在：{kp_id}")
-        point, category, source = row
+        point, category = row
         if category is None:
             raise ValueError("只有 KnowledgePoint 支持详情查询")
         return KnowledgePointDetailResult(
-            source_id=point.source_id,
             id=point.id,
             title=point.title,
             full_title=point.full_title,
             category=KnowledgePointCategorySummary(id=category.id, title=category.title),
-            source=(
-                KnowledgeSourceSummary(id=source.id, name=source.name)
-                if source is not None
-                else None
-            ),
             content=point.content or "",
             content_titles=point.content_titles or [],
             object_key=point.object_key or "",
             created_at=point.created_at,
             updated_at=point.updated_at,
-        )
-
-    def list_sources(self, page: int, page_size: int) -> SourceListResponse:
-        """上传记录分页，覆盖全部 parse_status。"""
-        rows, total = get_source_page(self.db, page, page_size, self.user_id)
-        return SourceListResponse(
-            items=[
-                SourceListItem(
-                    source_id=row.id,
-                    filename=row.name,
-                    status=row.parse_status,
-                    created_at=row.created_at,
-                )
-                for row in rows
-            ],
-            total=total,
-            page=page,
-            page_size=page_size,
-        )
-
-
-    # ---------- 同步 DB 操作（在线程池里执行） ----------
-
-    def _persist_source(self, source: KnowledgeSource) -> KnowledgeSource:
-        """插入并刷新，整个 DB 操作在一次线程调用内完成"""
-        try:
-            self.db.add(source)
-            self.db.commit()
-            self.db.refresh(source)
-            return source
-        except IntegrityError:
-            self.db.rollback()
-            raise
-
-    def _find_by_hash(self, content_hash: str) -> KnowledgeSource | None:
-        return (
-            self.db.query(KnowledgeSource)
-            .filter(KnowledgeSource.content_hash == content_hash, KnowledgeSource.user_id == self.user_id)
-            .first()
         )
 
     # ---------- 校验工具 ----------

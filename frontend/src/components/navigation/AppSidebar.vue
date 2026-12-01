@@ -7,7 +7,7 @@
     <nav class="sidebar__nav" aria-label="主导航">
       <p class="sidebar__section-label">我的工作台</p>
       <RouterLink class="sidebar-link" to="/knowledge" @click="$emit('navigate')"><AppIcon name="library" /><span>知识库</span><span class="sidebar-link__active-dot"></span></RouterLink>
-      <RouterLink class="sidebar-link" :class="{ 'is-active': isSourceRoute }" to="/agent" @click="$emit('navigate')"><AppIcon name="upload" /><span>导入文档</span><span class="sidebar-link__active-dot"></span></RouterLink>
+      <RouterLink class="sidebar-link" :class="{ 'is-active': isAgentRoute }" to="/agent" @click="$emit('navigate')"><AppIcon name="upload" /><span>导入文档</span><span class="sidebar-link__active-dot"></span></RouterLink>
     </nav>
     <div class="sidebar__bottom">
       <div class="sidebar-tip"><AppIcon name="spark" /><div><strong>每一份知识，都值得整理</strong><span>从一份 Markdown 开始，<br />慢慢构建你的知识空间。</span></div></div>
@@ -23,5 +23,5 @@ import AppIcon from '../common/AppIcon.vue'
 defineProps<{ open: boolean }>()
 defineEmits<{ close: []; navigate: [] }>()
 const route = useRoute()
-const isSourceRoute = computed(() => route.name === 'source-status' || route.name === 'source-confirm')
+const isAgentRoute = computed(() => route.name === 'agent')
 </script>

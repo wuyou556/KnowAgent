@@ -3,15 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiClient } from '../client'
 import { getKnowledgePoint, getKnowledgeTree } from '../knowledge'
-import { confirmSource, getSourceResult, getSourceStatus, rejectSource } from '../sources'
 import { ApiError, responseToApiError, toApiError } from '../../utils/errors'
-
-const statusResponse = {
-  source_id: 'source-1',
-  parse_status: 'awaiting_confirm',
-  retry_count: 0,
-  parse_error: null,
-}
 
 function mockResponse(data: unknown): AxiosResponse {
   return {
@@ -28,46 +20,20 @@ afterEach(() => {
 })
 
 describe('real API methods', () => {
-  it('maps every source and knowledge API to the recorded method and path', async () => {
-    const requestSpy = vi.spyOn(apiClient, 'request')
-      .mockResolvedValueOnce(mockResponse(statusResponse))
-      .mockResolvedValueOnce(mockResponse({ ...statusResponse, parsed_result: null }))
-      .mockResolvedValueOnce(mockResponse(statusResponse))
-      .mockResolvedValueOnce(mockResponse(statusResponse))
-      .mockResolvedValueOnce(mockResponse({ categories: [] }))
-    const payload = { categories: [] }
-
-    await getSourceStatus('source/1')
-    await getSourceResult('source-1')
-    await confirmSource('source-1', payload)
-    await rejectSource('source-1')
-    await getKnowledgeTree()
-
-    expect(requestSpy.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
-      ['GET', '/sources/source%2F1'],
-      ['GET', '/sources/source-1/result'],
-      ['POST', '/sources/source-1/confirm'],
-      ['POST', '/sources/source-1/reject'],
-      ['GET', '/knowledge-points'],
-    ])
-    expect(requestSpy.mock.calls[2][0].data).toEqual(payload)
-    expect(Object.prototype.hasOwnProperty.call(requestSpy.mock.calls[3][0], 'data')).toBe(false)
-  })
-
-  it('accepts category trees with nullable sources and preserves object keys', async () => {
-    const tree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', source_id: null, title: '异步', full_title: 'Python/异步', object_key: 'points/p1.md' }] }] }
+  it('accepts category trees and preserves object keys', async () => {
+    const tree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', title: '异步', full_title: 'Python/异步', object_key: 'points/p1.md' }] }] }
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(tree))
     await expect(getKnowledgeTree()).resolves.toEqual(tree)
   })
 
   it('rejects invalid category and knowledge point types', async () => {
-    const badTree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', title: '异步', source_id: 123, full_title: 'Python/异步', object_key: 'x' }] }] }
+    const badTree = { categories: [{ id: 'c1', title: 'Python', knowledge_points: [{ id: 'p1', title: '异步', full_title: 'Python/异步', object_key: 123 }] }] }
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(badTree))
     await expect(getKnowledgeTree()).rejects.toMatchObject({ kind: 'invalid_response' })
   })
 
   it('loads a knowledge point detail and validates its response', async () => {
-    const detail = { id: 'point/1', source_id: null, title: '异步', full_title: 'Python/异步', object_key: 'key.md', category: { id: 'category-1', title: 'Python' }, source: null, content: '# 正文', content_titles: [], created_at: '2026-11-16T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' }
+    const detail = { id: 'point/1', title: '异步', full_title: 'Python/异步', object_key: 'key.md', category: { id: 'category-1', title: 'Python' }, content: '# 正文', content_titles: [], created_at: '2026-11-16T00:00:00Z', updated_at: '2026-11-16T00:00:00Z' }
     const requestSpy = vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse(detail))
     await expect(getKnowledgePoint('point/1')).resolves.toEqual(detail)
     expect(requestSpy.mock.calls[0][0].url).toBe('/knowledge-points/point%2F1')
@@ -77,14 +43,6 @@ describe('real API methods', () => {
     vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse({ categories: [] }))
     await expect(getKnowledgeTree()).resolves.toEqual({ categories: [] })
 
-    vi.spyOn(apiClient, 'request').mockResolvedValueOnce(mockResponse({
-      ...statusResponse,
-      parsed_result: 'not-an-object',
-    }))
-    await expect(getSourceResult('source-1')).rejects.toMatchObject({
-      kind: 'invalid_response',
-      code: 'INVALID_RESPONSE',
-    })
   })
 })
 
@@ -154,7 +112,7 @@ describe('request error classification', () => {
       status: 409,
     }))
 
-    await expect(confirmSource('source-1', { categories: [] })).rejects.toMatchObject({ status: 409 })
+    await expect(getKnowledgeTree()).rejects.toMatchObject({ status: 409 })
     expect(requestSpy).toHaveBeenCalledTimes(1)
   })
 })

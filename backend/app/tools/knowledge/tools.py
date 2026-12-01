@@ -33,6 +33,10 @@ class KnowledgeContentArgs(KnowledgePointIdArgs):
     )
 
 
+class EmptyKnowledgeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class RetrieveKnowledgeArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,6 +57,23 @@ class RetrieveKnowledgeArgs(BaseModel):
         description="分类节点 ID；为空时检索全部分类",
     )
 
+
+
+def list_knowledge_outline(args: EmptyKnowledgeArgs, context):
+    with SessionLocal() as db:
+        return KnowledgeService(db, context.user_id).get_category_tree().model_dump(mode="json")
+
+
+def make_list_knowledge_outline_tool() -> ToolSpec:
+    return ToolSpec(
+        name="list_knowledge_outline",
+        description="获取当前用户知识库的分类和知识点标题结构。整理聊天附件前优先调用，用于推荐归属分类。",
+        args_schema=EmptyKnowledgeArgs,
+        executor=list_knowledge_outline,
+        permission=ToolPermission.READ,
+        requires_context=True,
+        display_name="读取知识库结构",
+    )
 
 
 def search_knowledge_points(args: SearchKnowledgePointsArgs, context):
@@ -131,6 +152,7 @@ def make_retrieve_knowledge_tool() -> ToolSpec:
 
 def register_knowledge_tools(registry: ToolRegistry) -> None:
     """将知识工具注册到共享工具注册表。"""
+    registry.register(make_list_knowledge_outline_tool())
     registry.register(make_retrieve_knowledge_tool())
     registry.register(make_search_knowledge_points_tool())
     registry.register(make_get_knowledge_content_tool())

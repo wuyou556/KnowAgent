@@ -20,7 +20,7 @@
 - skills里面rag部分要进行query拆分扩写
 - 新增节点，对笔记内容进行多方合适，处理tool result
 - [`backend/app/agent/service.py`](/D:/StudyProject/KnowAgent/backend/app/agent/service.py) 在 Agent 执行异常时会将 str(e) 写入 agent_error 事件。System Prompt 无法约束这条后端错误通道
-
+- state 里 error_info 无调用
 
 - Markdown 导入处理模块
 

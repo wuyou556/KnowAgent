@@ -37,6 +37,19 @@ function isSessionListItem(value: unknown): value is AgentSessionListItem {
   return (item.last_message_preview === null || typeof item.last_message_preview === 'string') && (item.last_message_at === null || typeof item.last_message_at === 'string')
 }
 
+function isHistoryMessage(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  if (typeof item.message_id !== 'string' || typeof item.turn_id !== 'string' || (item.role !== 'user' && item.role !== 'assistant') || typeof item.content !== 'string' || typeof item.created_at !== 'string') return false
+  if (!(item.attachment === undefined || item.attachment === null || (typeof item.attachment === 'object' && item.attachment !== null && typeof (item.attachment as Record<string, unknown>).filename === 'string' && typeof (item.attachment as Record<string, unknown>).size === 'number'))) return false
+  if (item.draft !== undefined && item.draft !== null) {
+    if (typeof item.draft !== 'object' || item.draft === null) return false
+    const draft = item.draft as Record<string, unknown>
+    if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string' || !(draft.error === null || typeof draft.error === 'string') || !(draft.confirmed_revision === null || Number.isInteger(draft.confirmed_revision))) return false
+  }
+  return true
+}
+
 export async function getAgentSessions(page = 1, pageSize = 20, signal?: AbortSignal): Promise<AgentSessionListResponse> {
   const query = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
   const response = await authenticatedFetch(`${baseUrl}/agent/sessions?${query.toString()}`, { headers: { Accept: 'application/json' }, signal })
@@ -47,6 +60,7 @@ export async function getAgentSessions(page = 1, pageSize = 20, signal?: AbortSi
   if (!Array.isArray(body.items) || !body.items.every(isSessionListItem) || !Number.isInteger(body.total) || !Number.isInteger(body.page) || !Number.isInteger(body.page_size)) throw new Error('会话列表响应格式无效。')
   return data as AgentSessionListResponse
 }
+
 export async function createAgentSession(title?: string, signal?: AbortSignal): Promise<AgentSession> {
   const response = await authenticatedFetch(`${baseUrl}/agent/sessions`, {
     method: 'POST',
@@ -60,17 +74,43 @@ export async function createAgentSession(title?: string, signal?: AbortSignal): 
   return data
 }
 
+export async function confirmAgentDraft(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string }> {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/draft/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ revision }),
+    signal,
+  })
+  await checkResponse(response)
+  const value: unknown = await response.json()
+  if (!value || typeof value !== 'object' || !('draft' in value) || !value.draft || typeof value.draft !== 'object') throw new Error('草稿响应格式无效。')
+  const draft = value.draft as Record<string, unknown>
+  if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string') throw new Error('草稿响应格式无效。')
+  return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status }
+}
+
+export async function updateAgentDraft(sessionId: string, messageId: string, markdown: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string }> {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/draft`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ markdown, revision }),
+    signal,
+  })
+  await checkResponse(response)
+  const value: unknown = await response.json()
+  if (!value || typeof value !== 'object' || !('draft' in value) || !value.draft || typeof value.draft !== 'object') throw new Error('草稿响应格式无效。')
+  const draft = value.draft as Record<string, unknown>
+  if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string') throw new Error('草稿响应格式无效。')
+  return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status }
+}
+
 export async function getAgentHistory(sessionId: string, signal?: AbortSignal, beforeId?: string): Promise<HistoryResponse> {
   const query = new URLSearchParams({ limit: '30' })
   if (beforeId) query.set('before_id', beforeId)
   const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages?${query}`, { headers: { Accept: 'application/json' }, signal })
   await checkResponse(response)
   const data: unknown = await response.json()
-  if (!data || typeof data !== 'object' || !isSession(data) || data.session_id !== sessionId || !('has_more' in data) || typeof data.has_more !== 'boolean' || !('next_cursor' in data) || (data.has_more ? typeof data.next_cursor !== 'string' || !data.next_cursor : data.next_cursor !== null) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every((item: unknown) => {
-    if (!item || typeof item !== 'object') return false
-    const message = item as Record<string, unknown>
-    return typeof message.message_id === 'string' && typeof message.turn_id === 'string' && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && typeof message.created_at === 'string'
-  })) throw new Error('会话历史响应格式无效。')
+  if (!data || typeof data !== 'object' || !isSession(data) || data.session_id !== sessionId || !('has_more' in data) || typeof data.has_more !== 'boolean' || !('next_cursor' in data) || (data.has_more ? typeof data.next_cursor !== 'string' || !data.next_cursor : data.next_cursor !== null) || !('messages' in data) || !Array.isArray(data.messages) || !data.messages.every(isHistoryMessage)) throw new Error('会话历史响应格式无效。')
   return data as HistoryResponse
 }
 
@@ -87,17 +127,29 @@ function parseFrame(frame: string): AgentEvent | null {
     if (field === 'data') lines.push(value)
   }
   if (!type || !lines.length) return null
-  if (!['agent_started', 'message_delta', 'tool_started', 'tool_completed', 'agent_completed', 'agent_error'].includes(type)) return null
+  if (!['agent_started', 'message_delta', 'tool_started', 'tool_completed', 'draft_ready', 'agent_completed', 'agent_error'].includes(type)) return null
   const data: unknown = JSON.parse(lines.join('\n'))
   if (!data || typeof data !== 'object') throw new Error('收到无效的聊天事件。')
   const d = data as Record<string, unknown>
-  const valid = type === 'agent_started' || (type === 'message_delta' && typeof d.content === 'string') || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
+  const valid = type === 'agent_started' || (type === 'message_delta' && typeof d.content === 'string') || (type === 'draft_ready' && (d.message_id === undefined || typeof d.message_id === 'string') && (d.revision === undefined || Number.isInteger(d.revision)) && (d.status === undefined || typeof d.status === 'string') && (d.draft_markdown === undefined || typeof d.draft_markdown === 'string')) || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
   if (!valid) throw new Error('收到无效的聊天事件。')
   return { type, data } as AgentEvent
 }
 
-export async function streamAgentChat(sessionId: string, turnId: string, message: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
-  const response = await authenticatedFetch(`${baseUrl}/agent/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify({ session_id: sessionId, turn_id: turnId, message }), signal })
+export async function streamAgentChat(sessionId: string, turnId: string, message: string, fileOrOnEvent: File | ((event: AgentEvent) => void) | undefined, onEventOrSignal?: ((event: AgentEvent) => void) | AbortSignal, signal?: AbortSignal): Promise<void> {
+  const file = fileOrOnEvent instanceof File ? fileOrOnEvent : undefined
+  const onEvent = (typeof fileOrOnEvent === 'function' ? fileOrOnEvent : onEventOrSignal) as ((event: AgentEvent) => void)
+  const requestSignal = file ? signal : (onEventOrSignal instanceof AbortSignal ? onEventOrSignal : signal)
+  const init: RequestInit = { method: 'POST', headers: { Accept: 'text/event-stream' }, signal: requestSignal }
+  if (file) {
+    const data = new FormData()
+    data.set('session_id', sessionId); data.set('turn_id', turnId); data.set('message', message); data.set('file', file)
+    init.body = data
+  } else {
+    init.headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+    init.body = JSON.stringify({ session_id: sessionId, turn_id: turnId, message })
+  }
+  const response = await authenticatedFetch(`${baseUrl}/agent/chat`, init)
   await checkResponse(response)
   if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new Error('服务端未返回有效的事件流。')
   const reader = response.body.getReader()

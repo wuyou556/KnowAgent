@@ -9,13 +9,11 @@ from alembic import context
 from app.database import Base
 from app.config import get_settings
 from app.models.knowledge import (
-    KnowledgeSource,
     Category,
     KnowledgePoint,
     KnowledgeChunk,
 )
 from app.models.agent import AgentMessage, AgentSession
-from app.models.agent_attachment import AgentAttachment
 from app.models.auth import AuthRateLimit, LoginSession, User
 from app.models.user_memory import UserMemory
 

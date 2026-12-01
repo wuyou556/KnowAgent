@@ -4,13 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 
-class KnowledgeSourceSummary(BaseModel):
-    id: UUID
-    name: str
-
-
 class KnowledgePointTreeItem(BaseModel):
-    source_id: UUID | None
     id: UUID
     title: str
     full_title: str
@@ -64,12 +58,10 @@ class KnowledgePointCategorySummary(BaseModel):
 
 
 class KnowledgePointDetailResult(BaseModel):
-    source_id: UUID | None
     id: UUID
     title: str
     full_title: str
     category: KnowledgePointCategorySummary
-    source: KnowledgeSourceSummary | None
     content: str
     content_titles: list[dict]
     object_key: str

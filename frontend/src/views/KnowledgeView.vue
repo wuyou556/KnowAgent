@@ -1,15 +1,15 @@
 <template>
   <section class="page-container">
-    <header class="page-heading"><div><p class="eyebrow">我的知识空间</p><h1>知识库</h1><p class="page-heading__description">按分类浏览知识点，查看完整 Markdown 内容。</p></div><RouterLink class="button button--primary" to="/upload"><AppIcon name="upload" :size="17" />上传 Markdown</RouterLink></header>
+    <header class="page-heading"><div><p class="eyebrow">我的知识空间</p><h1>知识库</h1><p class="page-heading__description">按分类浏览知识点，查看完整 Markdown 内容。</p></div><RouterLink class="button button--primary" to="/agent"><AppIcon name="upload" :size="17" />在助手中导入 Markdown</RouterLink></header>
     <section v-if="loading" class="state-panel" aria-live="polite"><div class="loading-orb"></div><strong>正在加载你的知识库</strong></section>
     <section v-else-if="error" class="state-panel state-panel--error" role="alert"><SoftIllustration variant="error" /><strong>知识库暂时无法加载</strong><span>{{ error.message }}</span><button class="button button--secondary" type="button" @click="loadKnowledge">重新加载</button></section>
-    <section v-else-if="!categories.length" class="state-panel"><SoftIllustration variant="empty" /><strong>你的知识库还是空的</strong><RouterLink class="button button--primary" to="/upload">上传第一份文档</RouterLink></section>
+    <section v-else-if="!categories.length" class="state-panel"><SoftIllustration variant="empty" /><strong>你的知识库还是空的</strong><RouterLink class="button button--primary" to="/agent">在助手中导入第一份文档</RouterLink></section>
     <template v-else>
       <section class="overview-strip"><div><span class="overview-strip__label">知识分类</span><strong>{{ categories.length }}</strong></div><div><span class="overview-strip__label">知识点</span><strong>{{ topicCount }}</strong></div></section>
       <section class="content-stack"><div class="section-heading"><div><h2>已确认的知识点</h2><p>按分类浏览知识结构</p></div><span class="section-heading__count">{{ filteredCategories.length }} 个分类</span></div><div class="search-row"><label class="search-box"><AppIcon name="search" :size="18" /><input v-model="filter" type="search" placeholder="筛选分类或知识点标题" aria-label="筛选分类或知识点标题" /></label></div><div v-if="filteredCategories.length" class="source-list"><SourceTreeCard v-for="category in filteredCategories" :key="category.id" :category="category" @select="loadDetail" /></div><div v-else class="filter-empty">没有找到匹配的知识点</div></section>
       <section v-if="detailLoading || detailError || detail" class="content-stack card" aria-live="polite">
         <p v-if="detailLoading">正在读取知识点…</p><p v-else-if="detailError" role="alert">{{ detailError.message }}</p>
-        <template v-else-if="detail"><h2>{{ detail.title }}</h2><p>分类：{{ detail.category.title }}<span v-if="detail.source"> · 来源：{{ detail.source.name }}</span></p><p>文件标识：{{ detail.object_key }}</p><div class="knowledge-markdown" @click="copyCode" v-html="renderMarkdown(detail.content)"></div></template>
+        <template v-else-if="detail"><h2>{{ detail.title }}</h2><p>分类：{{ detail.category.title }}</p><p>文件标识：{{ detail.object_key }}</p><div class="knowledge-markdown" @click="copyCode" v-html="renderMarkdown(detail.content)"></div></template>
       </section>
     </template>
   </section>

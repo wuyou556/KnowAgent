@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from app.models.agent import AgentMessage, AgentSession
 
 
+# 会话
+
 def create_agent_session(db: Session, title: str | None, user_id: UUID) -> AgentSession:
     session = AgentSession(title=title, user_id=user_id)
     db.add(session)
@@ -15,11 +17,20 @@ def create_agent_session(db: Session, title: str | None, user_id: UUID) -> Agent
 
 
 def get_agent_session(db: Session, session_id: UUID, user_id: UUID) -> AgentSession | None:
-    return db.execute(select(AgentSession).where(AgentSession.id == session_id, AgentSession.user_id == user_id)).scalar_one_or_none()
+    return db.execute(
+        select(AgentSession).where(
+            AgentSession.id == session_id,
+            AgentSession.user_id == user_id,
+        )
+    ).scalar_one_or_none()
 
 
 def list_agent_sessions_page(db: Session, page: int, page_size: int, user_id: UUID) -> tuple[list, int]:
-    total = db.execute(select(func.count()).select_from(AgentSession).where(AgentSession.user_id == user_id)).scalar_one()
+    total = db.execute(
+        select(func.count())
+        .select_from(AgentSession)
+        .where(AgentSession.user_id == user_id)
+    ).scalar_one()
     latest_content = (
         select(AgentMessage.content)
         .where(AgentMessage.session_id == AgentSession.id)
@@ -52,48 +63,40 @@ def list_agent_sessions_page(db: Session, page: int, page_size: int, user_id: UU
 
 
 class InvalidHistoryCursor(ValueError):
-    """The cursor does not belong to the requested session."""
+    """游标消息不属于请求的会话。"""
 
+
+# 消息
 
 def list_agent_messages(db: Session, session_id: UUID, limit: int, before_id: UUID | None) -> dict:
-    # 过滤条件
-    conditions = [
-        AgentMessage.session_id == session_id
-    ]
-    # 定位游标消息
+    conditions = [AgentMessage.session_id == session_id]
     if before_id is not None:
         cursor = db.execute(
-            select(
-                AgentMessage.created_at,
-                AgentMessage.id
-            )
-            .where(
+            select(AgentMessage.created_at, AgentMessage.id).where(
                 AgentMessage.id == before_id,
-                AgentMessage.session_id == session_id
+                AgentMessage.session_id == session_id,
             )
         ).first()
-
         if cursor is None:
             raise InvalidHistoryCursor("游标消息不存在或不属于当前会话")
-
         conditions.append(
             or_(
                 AgentMessage.created_at < cursor.created_at,
                 and_(
                     AgentMessage.created_at == cursor.created_at,
-                    AgentMessage.id < cursor.id
-                )
+                    AgentMessage.id < cursor.id,
+                ),
             )
         )
 
-    stmt = (
-        select(AgentMessage)
-        .where(*conditions)
-        .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
-        .limit(limit+1)
+    messages = list(
+        db.execute(
+            select(AgentMessage)
+            .where(*conditions)
+            .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+            .limit(limit + 1)
+        ).scalars().all()
     )
-    messages = list(db.execute(stmt).scalars().all())
-
     has_more = len(messages) > limit
     messages = messages[:limit]
     messages.reverse()
@@ -105,15 +108,16 @@ def list_agent_messages(db: Session, session_id: UUID, limit: int, before_id: UU
 
 
 def get_turn_messages(db: Session, session_id: UUID, turn_id: UUID) -> list[AgentMessage]:
-    stmt = (
-        select(AgentMessage)
-        .where(
-            AgentMessage.session_id == session_id,
-            AgentMessage.turn_id == turn_id,
-        )
-        .order_by(AgentMessage.created_at.asc(), AgentMessage.id.asc())
+    return list(
+        db.execute(
+            select(AgentMessage)
+            .where(
+                AgentMessage.session_id == session_id,
+                AgentMessage.turn_id == turn_id,
+            )
+            .order_by(AgentMessage.created_at.asc(), AgentMessage.id.asc())
+        ).scalars().all()
     )
-    return list(db.execute(stmt).scalars().all())
 
 
 def create_agent_message(
@@ -123,16 +127,67 @@ def create_agent_message(
     turn_id: UUID,
     role: str,
     content: str,
+    attachment_name: str | None = None,
+    attachment_size: int | None = None,
+    attachment_object_key: str | None = None,
+    attachment_content_hash: str | None = None,
+    draft_markdown: str | None = None,
+    draft_revision: int | None = None,
+    draft_status: str | None = None,
+    draft_error: str | None = None,
+    draft_confirmed_revision: int | None = None,
 ) -> AgentMessage:
     message = AgentMessage(
         session_id=session_id,
         turn_id=turn_id,
         role=role,
         content=content,
+        attachment_name=attachment_name,
+        attachment_size=attachment_size,
+        attachment_object_key=attachment_object_key,
+        attachment_content_hash=attachment_content_hash,
+        draft_markdown=draft_markdown,
+        draft_revision=draft_revision,
+        draft_status=draft_status,
+        draft_error=draft_error,
+        draft_confirmed_revision=draft_confirmed_revision,
     )
     db.add(message)
     db.flush()
     return message
+
+
+def get_agent_message(db: Session, session_id: UUID, message_id: UUID) -> AgentMessage | None:
+    return db.execute(
+        select(AgentMessage).where(
+            AgentMessage.session_id == session_id,
+            AgentMessage.id == message_id,
+        )
+    ).scalar_one_or_none()
+
+
+def get_message_draft(
+    db: Session,
+    user_id: UUID,
+    session_id: UUID,
+    message_id: UUID,
+    *,
+    for_update: bool = False,
+) -> AgentMessage | None:
+    stmt = (
+        select(AgentMessage)
+        .join(AgentSession, AgentSession.id == AgentMessage.session_id)
+        .where(
+            AgentMessage.id == message_id,
+            AgentMessage.session_id == session_id,
+            AgentSession.user_id == user_id,
+            AgentMessage.role == "assistant",
+            AgentMessage.draft_markdown.is_not(None),
+        )
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
 
 
 def touch_agent_session(db: Session, session: AgentSession) -> None:

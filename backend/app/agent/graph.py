@@ -1,4 +1,5 @@
 import asyncio
+import json
 from typing import Literal
 from pathlib import Path
 from pydantic import ValidationError
@@ -72,6 +73,12 @@ def build_graph(
         messages = state["messages"]
         system_prompt = state.get("system_prompt") or build_system_prompt()
         names = skill_manager.registry.names()
+        if runtime.context is not None and runtime.context.attachment_object_key:
+            system_prompt += (
+                "\n\n当前消息附带一个 Markdown 文件。若用户要求解析、整理或导入该文件，"
+                "先调用 list_knowledge_outline 获取当前知识库结构，再调用 prepare_knowledge_draft；"
+                "草稿会通过界面卡片展示，不能把草稿正文写入回答。"
+            )
         if names:
             catalog = "\n".join(f"- {name}: {skill_manager.registry.get(name)['description']}" for name in names)
             system_prompt += "\n\n可用 Skill（需要时调用 activate_skill，任务切换时调用 deactivate_skill）：\n" + catalog
@@ -160,6 +167,27 @@ def build_graph(
             writer({"type": "tool_completed", "tool": display, "call_id": tc["id"], "ok": result.ok})
 
             if result.ok:
+                if tc["name"] == "prepare_knowledge_draft":
+                    try:
+                        payload = json.loads(result.content)
+                        writer({
+                            "type": "draft_ready",
+                            "draft_markdown": str(payload["draft_markdown"]),
+                            "revision": int(payload.get("revision", 1)),
+                            "status": str(payload.get("status", "awaiting_review")),
+                        })
+                    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                        return ToolMessage(
+                            content="文档草稿生成失败，请稍后重试。",
+                            tool_call_id=tc["id"],
+                            name=tc["name"],
+                            status="error",
+                        )
+                    return ToolMessage(
+                        content="文档已整理为待确认草稿，草稿正文已展示在界面卡片中。等待用户检查和确认。",
+                        tool_call_id=tc["id"],
+                        name=tc["name"],
+                    )
                 return ToolMessage(
                     content=result.content,
                     tool_call_id=tc["id"],

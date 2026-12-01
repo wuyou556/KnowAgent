@@ -11,7 +11,6 @@ from app.models.knowledge import Category, KnowledgePoint
 def create_knowledge_point(
     db: Session,
     user_id: UUID,
-    source_id: UUID | None,
     category_id: UUID | None,
     title: str,
     full_title: str,
@@ -24,7 +23,6 @@ def create_knowledge_point(
     kp = KnowledgePoint(
         id=id or uuid4(),
         user_id=user_id,
-        source_id=source_id,
         category_id=category_id,
         title=title,
         full_title=full_title,
@@ -82,9 +80,4 @@ def get_knowledge_point_detail(db: Session, kp_id: UUID, user_id: UUID):
     category = None
     if point.category_id is not None:
         category = db.get(Category, point.category_id)
-    source = None
-    if point.source_id is not None:
-        from app.models.knowledge import KnowledgeSource
-
-        source = db.get(KnowledgeSource, point.source_id)
-    return point, category, source
+    return point, category

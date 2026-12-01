@@ -19,12 +19,17 @@ ParseService.parse()
     └─ reject
         └─ parse_status = rejected
 
+# graph
 
+## main graph
+
+## 笔记入库subgraph
+消息附件 -> 
 
 # tool模块：
 
 ## graph: 
-validate_tool_calls -> run_tools -> agent
+agent -> validate_tool_calls -> run_tools -> prepare_messages -> agent
 
 ## 异常处理：
 - 工具存在检查，权限检查，工具执行次数限制 在 graph 中 validate_tool_calls 节点，校验不通过存 rejected_tool_messages字段，跳过执行
@@ -37,10 +42,26 @@ validate_tool_calls -> run_tools -> agent
 
 
 
-# 数据库表
+# skills
 
-- category 知识点分类
-- knowledge_points 知识点
-- knowledge_chunks 将过长知识点切分，组成chunks，同时承担向量表任务
-- knowledge_sources 指向笔记本地存储位置
+## 业务异常（DomainError）
+用于表达业务规则导致的预期失败。
 
+- 明确的业务拒绝
+- 预期状态冲突
+- 业务规则违反
+
+## 技术异常（原生 / 第三方异常）
+用于表达程序执行或运行环境中的技术故障。
+
+- 网络故障
+- 数据库故障
+- 编码错误
+- 外部服务故障
+
+## 异常处理边界
+
+| 异常类型 | 处理原则 |
+|---|---|
+| 业务异常 | 转换为对应的业务响应，由入口层决定如何反馈 |
+| 技术异常 | 记录日志、执行故障处理，并返回通用错误响应 |
