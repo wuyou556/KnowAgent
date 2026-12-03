@@ -150,6 +150,6 @@ Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失�
 
 ## 系统 Skill
 
-系统 Skill 放在 `backend/skills/<名称>/SKILL.md`，元数据格式见 `backend/skills/README.md`。启动时读取名称与描述，正文由 Agent 通过工具按需激活；跨轮保留激活状态，任务切换由 Agent 停用。文件更新后，已加载的会话继续使用原版本，新会话首次加载时读取新版本。
+系统 Skill 放在 `backend/skills/<名称>/SKILL.md`，元数据格式见 `backend/skills/README.md`。启动时读取名称与描述，Agent 通过 `load_skill` 工具按需读取正文，正文作为工具结果进入对话历史。
 
-`SKILLS_DIR` 配置定义目录，`SKILLS_SNAPSHOT_DIR` 配置按内容摘要保存的服务端快照目录。多进程或多机器部署必须为所有实例提供同一持久化共享目录，并与 Checkpoint 一起备份；Checkpoint 只保存名称和摘要。缺失或损坏的快照会导致使用该版本的会话无法继续，不能静默改用新版。当前没有自动清理快照的机制，不能随意删除仍被 Checkpoint 引用的快照。系统 Skill 应只由可信管理员维护。
+`SKILLS_DIR` 配置定义目录。每次调用读取当前文件，已有工具结果保留原内容；新增 Skill 或变更元数据需要重启服务。系统 Skill 应只由可信管理员维护。

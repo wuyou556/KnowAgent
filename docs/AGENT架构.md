@@ -19,9 +19,8 @@ agent -> validate_tool_calls -> run_tools -> prepare_messages -> agent
 - 每个用户query应当进行拆分，避免一个query包含多个知识点
 
 
-
 # skills
-
+作为tool按需加载skill到历史会话中，因skill的动态加载性质，此举极大程度提高缓存命中率，后期接入的上下文压缩机制可以优先删除历史skill解放上下文窗口
 
 # 异常处理
 

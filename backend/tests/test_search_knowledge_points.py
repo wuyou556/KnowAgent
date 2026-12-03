@@ -175,7 +175,7 @@ def test_app_lifespan_registers_search_tool(monkeypatch):
     monkeypatch.setattr(main, "open_checkpointer", fake_checkpointer)
     monkeypatch.setattr("app.bootstrap.agent.create_chat_model", lambda: object())
 
-    def fake_build_graph(llm, registry, checkpointer):
+    def fake_build_graph(llm, registry, checkpointer, skill_manager):
         captured["registry"] = registry
         return object()
 
@@ -195,7 +195,7 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
 
     monkeypatch.setattr("app.bootstrap.agent.create_chat_model", lambda: object())
 
-    def fake_build_graph(llm, registry, checkpointer):
+    def fake_build_graph(llm, registry, checkpointer, skill_manager):
         captured["llm"] = llm
         captured["registry"] = registry
         captured["checkpointer"] = checkpointer
@@ -211,10 +211,11 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
         "get_knowledge_outline",
         "get_user_context",
         "get_user_context_category",
-        "list_chat_attachments",
+        "list_knowledge_outline",
+        "load_skill",
+        "prepare_knowledge_draft",
         "retrieve_knowledge",
         "search_knowledge_points",
-        "start_knowledge_import",
     ]
 
 

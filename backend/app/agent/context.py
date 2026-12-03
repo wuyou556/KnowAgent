@@ -1,5 +1,5 @@
 """由服务端构造的单次智能体运行上下文。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 

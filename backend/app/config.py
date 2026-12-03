@@ -25,9 +25,8 @@ class Settings(BaseSettings):
     AUTH_COOKIE_SECURE: bool = False
     AUTH_TRUSTED_PROXY_IPS: str = ""
 
-    # 系统 Skill 目录与可跨进程共享的不可变版本快照目录
+    # 系统 Skill 目录
     SKILLS_DIR: str = str(BASE_DIR.parent / "skills")
-    SKILLS_SNAPSHOT_DIR: str = str(BASE_DIR.parent / "skill_snapshots")
 
     # 数据库配置
     DATABASE_URL: str = "postgresql+psycopg://knowagent:knowagent123@localhost:5432/knowagent"

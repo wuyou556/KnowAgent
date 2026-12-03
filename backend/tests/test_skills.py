@@ -1,47 +1,91 @@
+"""Skill 发现、普通工具加载及会话历史测试。"""
+
 import asyncio
 from uuid import uuid4
-from langchain_core.messages import AIMessage, HumanMessage
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+
 from app.agent.context import AgentContext
 from app.agent.graph import build_graph
 from app.agent.skills.manager import SkillManager
 from app.agent.skills.registry import SkillsRegistry
+from app.exceptions import NotFoundError
+from app.tools.executor import ToolExecutor
+from app.tools.registry import ToolRegistry
+from app.tools.skills.tools import register_skill_tools
 from tests.agent_fakes import make_llm
 
 
-def test_activation_version_and_isolation(tmp_path):
-    root = tmp_path / 'skills'; path = root / 'learn' / 'SKILL.md'; path.parent.mkdir(parents=True)
-    path.write_text('---\nname: learn\ndescription: 学习方法\n---\n版本一正文', encoding='utf-8')
-    manager = SkillManager(root, tmp_path / 'snapshots', SkillsRegistry.discover(root))
-    uid, sid = uuid4(), uuid4(); ctx = AgentContext(uid, sid)
-    cfg = {'configurable': {'thread_id': f'{uid}:{sid}'}}; saver = InMemorySaver()
-    llm = make_llm([AIMessage(content='', tool_calls=[{'name':'activate_skill','args':{'name':'learn'},'id':'1'}]), AIMessage(content='完成')])
+def make_skill(tmp_path):
+    root = tmp_path / "skills"
+    path = root / "learn" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: learn\ndescription: 学习方法\n---\n版本一正文", encoding="utf-8")
+    manager = SkillManager(root, SkillsRegistry.discover(root))
+    registry = ToolRegistry()
+    register_skill_tools(registry, manager)
+    return path, manager, registry
+
+
+def test_load_skill_is_tool_result_and_survives_across_turns(tmp_path):
+    path, manager, registry = make_skill(tmp_path)
+    assert registry.names() == ["load_skill"]
+    uid, sid = uuid4(), uuid4()
+    context = AgentContext(uid, sid, attachment_object_key="附件")
+    config = {"configurable": {"thread_id": f"{uid}:{sid}"}}
+    saver = InMemorySaver()
+    llm = make_llm([
+        AIMessage(content="", tool_calls=[{"name": "load_skill", "args": {"name": "learn"}, "id": "1"}]),
+        AIMessage(content="完成"),
+    ])
+
     async def run():
-        result = await build_graph(llm, checkpointer=saver, skill_manager=manager).ainvoke({'messages':[HumanMessage('学习')], 'session_id':str(sid)},cfg,context=ctx)
-        assert result['active_skills'] == ['learn']
-        assert '版本一正文' not in str((await saver.aget_tuple(cfg)).checkpoint)
-        assert '版本一正文' not in llm.calls[0][0].content
-        assert '版本一正文' in llm.calls[1][0].content
-        path.write_text('---\nname: learn\ndescription: 学习方法\n---\n版本二正文',encoding='utf-8')
-        restored = SkillManager(root, tmp_path / 'snapshots', SkillsRegistry.discover(root))
-        llm2 = make_llm([AIMessage(content='',tool_calls=[{'name':'deactivate_skill','args':{'name':'learn'},'id':'2'}]), AIMessage(content='完成')])
-        result2 = await build_graph(llm2,checkpointer=saver,skill_manager=restored).ainvoke({'messages':[HumanMessage('切换任务')], 'session_id':str(sid)},cfg,context=ctx)
-        assert '版本一正文' in llm2.calls[0][0].content and '版本一正文' not in llm2.calls[1][0].content
-        assert not result2['active_skills'] and result2['loaded_skills'] == result['loaded_skills']
-        uid2, sid2 = uuid4(), uuid4(); cfg2 = {'configurable':{'thread_id':f'{uid2}:{sid2}'}}
-        llm3 = make_llm([AIMessage(content='',tool_calls=[{'name':'activate_skill','args':{'name':'learn'},'id':'3'}]),AIMessage(content='完成')])
-        await build_graph(llm3,checkpointer=saver,skill_manager=restored).ainvoke({'messages':[HumanMessage('学习')], 'session_id':str(sid2)},cfg2,context=AgentContext(uid2,sid2))
-        assert '版本二正文' in llm3.calls[1][0].content
+        result = await build_graph(llm, registry, checkpointer=saver, skill_manager=manager).ainvoke(
+            {"messages": [HumanMessage("学习")], "session_id": str(sid)}, config, context=context,
+        )
+        tool = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+        assert "版本一正文" in tool.content and tool.status == "success"
+        assert "learn: 学习方法" in llm.calls[0][0].content
+        assert "当前消息附有附件" in llm.calls[0][0].content
+        assert "版本一正文" not in llm.calls[1][0].content
+        assert any(isinstance(message, ToolMessage) and "版本一正文" in message.content for message in llm.calls[1])
+        assert "active_skills" not in result and "loaded_skills" not in result
+        assert "版本一正文" in str((await saver.aget_tuple(config)).checkpoint)
+
+        path.write_text("---\nname: learn\ndescription: 学习方法\n---\n版本二正文", encoding="utf-8")
+        llm2 = make_llm([
+            AIMessage(content="", tool_calls=[{"name": "load_skill", "args": {"name": "learn"}, "id": "2"}]),
+            AIMessage(content="完成"),
+        ])
+        result2 = await build_graph(llm2, registry, checkpointer=saver, skill_manager=manager).ainvoke(
+            {"messages": [HumanMessage("再次加载")], "session_id": str(sid)}, config, context=context,
+        )
+        contents = [message.content for message in result2["messages"] if isinstance(message, ToolMessage)]
+        assert "版本一正文" in contents[0] and "版本二正文" in contents[1]
+
     asyncio.run(run())
 
 
-def test_invalid_skill_and_missing_context_do_not_activate(tmp_path):
-    root = tmp_path / 'skills'; path = root / 'learn' / 'SKILL.md'; path.parent.mkdir(parents=True)
-    path.write_text('---\nname: learn\ndescription: 学习方法\n---\n正文', encoding='utf-8')
-    manager = SkillManager(root, tmp_path / 'snapshots', SkillsRegistry.discover(root))
-    llm = make_llm([AIMessage(content='',tool_calls=[{'name':'activate_skill','args':{'name':'../learn'},'id':'1'}]),AIMessage(content='完成')])
+def test_invalid_and_missing_skill_return_safe_errors(tmp_path):
+    path, manager, registry = make_skill(tmp_path)
+    executor = ToolExecutor(registry)
     async def run():
-        result = await build_graph(llm,skill_manager=manager).ainvoke({'messages':[HumanMessage('学习')], 'session_id':'x'})
-        assert not result['active_skills'] and not result['loaded_skills']
-        assert next(m for m in result['messages'] if m.type == 'tool').status == 'error'
+        assert not (await executor.execute("load_skill", {"name": "../learn"})).ok
+        path.unlink()
+        result = await executor.execute("load_skill", {"name": "learn"})
+        assert not result.ok and str(path) not in result.error
     asyncio.run(run())
+    with pytest.raises(NotFoundError):
+        manager.load("../learn")
+
+
+def test_invalid_encoding_and_oversized_file_are_rejected(tmp_path):
+    path, manager, _ = make_skill(tmp_path)
+    path.write_bytes(b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        manager.load("learn")
+    path.write_bytes(b"a" * (1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="Skill 文件过大"):
+        manager.load("learn")

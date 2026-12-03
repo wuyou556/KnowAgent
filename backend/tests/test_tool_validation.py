@@ -165,7 +165,7 @@ def test_empty_registry_reports_no_available_tools(monkeypatch):
     graph, _ = _graph(monkeypatch, ToolRegistry(), 1, [[_call("unknown", "missing")]])
     state, events, _ = _run(graph)
 
-    assert "可用工具：activate_skill, deactivate_skill" in _messages(state)[0].content
+    assert "可用工具：(无)" in _messages(state)[0].content
     assert state["tool_call_count"] == 0
     _assert_events(events, [])
 
