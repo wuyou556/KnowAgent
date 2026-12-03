@@ -216,7 +216,7 @@ async def chat(
     if file is not None:
         try:
             content = await file.read(service.knowledge.MAX_FILE_SIZE + 1)
-            attachment = await service.stage_attachment(file.filename or "", content)
+            attachment = await service.stage_attachment(body.session_id, file.filename or "", content)
         except ValueError as exc:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -295,13 +295,18 @@ async def _parse_chat_request(request: Request) -> tuple[ChatRequest, UploadFile
         body = ChatRequest.model_validate({
             "session_id": form.get("session_id"),
             "turn_id": form.get("turn_id"),
-            "message": form.get("message"),
+            "message": form.get("message", ""),
         })
         file = form.get("file")
         if file is not None and not hasattr(file, "read"):
             raise ValueError("附件字段无效")
+        if file is None and not body.message.strip():
+            raise ValueError("消息和附件不能同时为空")
         return body, file
-    return ChatRequest.model_validate(await request.json()), None
+    body = ChatRequest.model_validate(await request.json())
+    if not body.message.strip():
+        raise ValueError("消息和附件不能同时为空")
+    return body, None
 
 
 async def _discard_attachment(service: ConversationService, attachment) -> None:

@@ -99,9 +99,9 @@ import { AgentApiError, createAgentSession, getAgentHistory, getAgentSessions, s
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
 import type { AgentSessionListItem, ChatMessage } from '../features/agent/types'
-import mascot from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/assistant-mascot.png'
-import grain from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/paper-grain.svg'
-import corners from '../../KnowAgent_UI_Style_Baseline/02_agent/assets/chat-paper-corners.svg'
+import mascot from '../assets/agent/assistant-mascot.png'
+import grain from '../assets/agent/paper-grain.svg'
+import corners from '../assets/agent/chat-paper-corners.svg'
 
 const storageKey = `knowagent.agent.current-session.${auth.user?.id ?? 'anonymous'}`
 const sessionId = ref('')
@@ -238,7 +238,7 @@ async function send() {
   const text = draft.value
   const file = selectedFile.value ?? undefined
   if ((!text.trim() && !file) || text.length > 8000 || sending.value || loadingHistory.value || historyError.value) return
-  const prompt = text.trim() || '请解析并整理这份 Markdown 附件'
+  const prompt = text.trim()
   selectedFile.value = null
   const turnId = crypto.randomUUID(); draft.value = ''; followBottom = true
   messages.value.push({ role: 'user', content: prompt, turn_id: turnId, attachment: file ? { filename: file.name, size: file.size } : null }); messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })

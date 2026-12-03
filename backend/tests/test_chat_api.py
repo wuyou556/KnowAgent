@@ -111,6 +111,71 @@ def test_chat_returns_sse_events_for_post_request():
     assert records[-1] == ("agent_completed", {"final_response": "你好 世界"})
 
 
+def test_chat_stages_attachment_for_requested_session():
+    class AttachmentService(FakeConversationService):
+        class knowledge:
+            MAX_FILE_SIZE = 1024
+
+        async def stage_attachment(self, session_id, filename, content):
+            self.staged = (session_id, filename, content)
+            return object()
+
+        def prepare_turn(self, session_id, turn_id, content, attachment):
+            assert attachment is not None
+            return PreparedTurn(session_id, turn_id, content)
+
+        async def stream_turn(self, graph, prepared):
+            yield {"type": "agent_completed", "final_response": "完成"}
+
+    service = AttachmentService()
+    payload = _payload()
+    response = TestClient(_app_with_graph(object(), service)).post(
+        "/api/v1/agent/chat",
+        data=payload,
+        files={"file": ("测试.md", b"content", "text/markdown")},
+    )
+
+    assert response.status_code == 200
+    assert service.staged == (UUID(payload["session_id"]), "测试.md", b"content")
+    assert _sse_records(response)[-1] == ("agent_completed", {"final_response": "完成"})
+
+
+def test_chat_accepts_attachment_without_message():
+    class AttachmentService(FakeConversationService):
+        class knowledge:
+            MAX_FILE_SIZE = 1024
+
+        async def stage_attachment(self, session_id, filename, content):
+            return object()
+
+        def prepare_turn(self, session_id, turn_id, content, attachment):
+            self.content = content
+            return PreparedTurn(session_id, turn_id, content)
+
+        async def stream_turn(self, graph, prepared):
+            yield {"type": "agent_completed", "final_response": "请问如何处理附件？"}
+
+    service = AttachmentService()
+    client = TestClient(_app_with_graph(object(), service))
+    for message in (None, "", "   "):
+        data = {"session_id": str(uuid4()), "turn_id": str(uuid4())}
+        if message is not None:
+            data["message"] = message
+        response = client.post("/api/v1/agent/chat", data=data, files={"file": ("测试.md", b"content")})
+        assert response.status_code == 200
+        assert service.content == (message or "")
+
+
+def test_chat_rejects_missing_or_blank_message_without_attachment():
+    client = TestClient(_app_with_graph(object()))
+    for message in (None, "", "   "):
+        payload = {"session_id": str(uuid4()), "turn_id": str(uuid4())}
+        if message is not None:
+            payload["message"] = message
+        assert client.post("/api/v1/agent/chat", json=payload).status_code == 422
+        assert client.post("/api/v1/agent/chat", data=payload, files={"other": (None, "值")}).status_code == 422
+
+
 def test_chat_uses_shared_graph_and_same_session_checkpoint():
     session_id = uuid4()
     llm = make_llm([AIMessage(content="第一轮"), AIMessage(content="第二轮")])

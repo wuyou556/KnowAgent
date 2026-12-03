@@ -10,6 +10,14 @@ function streamResponse(text: string, step = 1) {
   return new Response(new ReadableStream({ pull(controller) { if (offset >= bytes.length) return controller.close(); controller.enqueue(bytes.slice(offset, offset + step)); offset += step } }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
 }
 describe('agent API', () => {
+  it('sends an attachment without adding a message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse('event: agent_completed\ndata: {"final_response":"请问如何处理？"}\n\n')))
+    const file = new File(['内容'], '笔记.md', { type: 'text/markdown' })
+    await streamAgentChat('abc', 'turn-1', '', file, () => {})
+    const body = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
+    expect(body.get('message')).toBe('')
+    expect(body.get('file')).toBe(file)
+  })
   it('parses arbitrary byte chunks, multiple frames, CRLF and multibyte text', async () => {
     const frames = 'event: agent_started\r\ndata: {}\r\n\r\nevent: tool_started\r\ndata: {"tool":"检索","call_id":"1"}\r\n\r\nevent: tool_completed\r\ndata: {"tool":"检索","call_id":"1","ok":false}\r\n\r\nevent: message_delta\r\ndata: {"content":"你好"}\r\n\r\nevent: agent_completed\r\ndata: {"final_response":"你好"}\r\n\r\n'
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse(frames)))

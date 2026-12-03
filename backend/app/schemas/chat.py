@@ -38,14 +38,7 @@ class AgentSessionListResponse(BaseModel):
 class ChatRequest(BaseModel):
     session_id: UUID
     turn_id: UUID
-    message: str = Field(min_length=1, max_length=8000)
-
-    @field_validator("message")
-    @classmethod
-    def reject_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("不能为空白字符串")
-        return value
+    message: str = Field(default="", max_length=8000)
 
 
 class MessageAttachment(BaseModel):
