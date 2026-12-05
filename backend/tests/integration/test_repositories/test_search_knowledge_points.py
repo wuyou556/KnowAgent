@@ -15,7 +15,7 @@ from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 from app.bootstrap.agent import build_agent_runtime
 from app.tools.knowledge.tools import make_search_knowledge_points_tool
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 @pytest.fixture
@@ -227,3 +227,4 @@ def test_search_excludes_matching_categories(search_db):
                    {"id": uuid4().hex, "title": "Python 分类"})
     items = json.loads(execute({"keyword": "Python"}).content)["items"]
     assert [item["id"] for item in items] == [str(point_id)]
+

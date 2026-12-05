@@ -12,7 +12,7 @@ from app.agent.service import stream_agent
 from app.config import get_settings
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 class EchoArgs(BaseModel):
@@ -233,3 +233,4 @@ def test_service_forwards_only_allowed_tool_events(monkeypatch, registry_and_cal
     assert calls == [("echo", "a"), ("echo", "b")]
     assert events[-1] == {"type": "agent_completed", "final_response": "根据已有信息作答"}
     assert not any(e["type"] == "agent_error" for e in events)
+

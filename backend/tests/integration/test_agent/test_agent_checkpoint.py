@@ -11,7 +11,7 @@ from app.agent.graph import build_graph
 from app.agent.service import stream_agent
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
-from tests.agent_fakes import FailingFakeChatModel, make_llm
+from tests.integration.test_agent.agent_fakes import FailingFakeChatModel, make_llm
 
 
 class EmptyArgs(BaseModel):
@@ -136,3 +136,4 @@ def test_llm_failure_emits_error_without_completion():
     assert events[0] == {"type": "agent_started"}
     assert events[-1]["type"] == "agent_error"
     assert not any(event["type"] == "agent_completed" for event in events)
+

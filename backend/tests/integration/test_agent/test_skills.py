@@ -15,7 +15,7 @@ from app.exceptions import NotFoundError
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 from app.tools.skills.tools import register_skill_tools
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 def make_skill(tmp_path):
@@ -89,3 +89,4 @@ def test_invalid_encoding_and_oversized_file_are_rejected(tmp_path):
     path.write_bytes(b"a" * (1024 * 1024 + 1))
     with pytest.raises(ValueError, match="Skill 文件过大"):
         manager.load("learn")
+

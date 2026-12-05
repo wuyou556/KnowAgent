@@ -14,7 +14,7 @@ from app.api.v1.chat import get_conversation_service, router
 from app.exceptions import ConflictError, NotFoundError
 from app.schemas.chat import HistoryResponse, SessionResponse
 from app.services.conversation_service import PreparedTurn
-from tests.agent_fakes import FailingFakeChatModel, make_llm
+from tests.integration.test_agent.agent_fakes import FailingFakeChatModel, make_llm
 
 
 class FakeConversationService:
@@ -305,3 +305,4 @@ def test_history_invalid_cursor_is_client_error():
     response = client.get(f"/api/v1/agent/sessions/{uuid4()}/messages", params={"before_id": str(uuid4())})
     assert response.status_code == 400
     assert response.json()['error_code'] == 'AGENT_HISTORY_INVALID_CURSOR'
+

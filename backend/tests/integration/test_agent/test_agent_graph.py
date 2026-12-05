@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.agent.graph import build_graph
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
-from tests.agent_fakes import make_llm as _make_llm
+from tests.integration.test_agent.agent_fakes import make_llm as _make_llm
 
 
 class EmptyArgs(BaseModel):
@@ -105,3 +105,4 @@ def test_tools_are_bound_to_llm():
     _run(build_graph(llm, registry))
 
     assert llm.bound_tools[0]["function"]["name"] == "echo"
+

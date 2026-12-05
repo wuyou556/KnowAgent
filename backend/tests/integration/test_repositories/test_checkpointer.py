@@ -12,7 +12,7 @@ import app.agent.checkpointer as module
 import app.main as main
 import app.bootstrap.agent as agent_bootstrap
 from app.config import Settings
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 def _settings(**kwargs):
@@ -161,3 +161,4 @@ def test_graph_initialization_failure_closes_checkpointer(monkeypatch):
 
     asyncio.run(run())
     assert closed == [True]
+

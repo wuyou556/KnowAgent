@@ -15,7 +15,7 @@ from app.tools.knowledge.tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
 from app.tools.user_memory.tools import register_user_memory_tools
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 class 参数(BaseModel):
@@ -170,3 +170,4 @@ def test_非预期异常即使开启重试也不重试():
     result = asyncio.run(创建执行器(失败, retryable=True).execute("示例", {"text": "值"}))
     assert result.error == "工具暂时不可用，请稍后重试。"
     assert len(calls) == 1
+

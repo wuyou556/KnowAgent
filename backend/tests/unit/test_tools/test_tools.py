@@ -13,7 +13,7 @@ from app.exceptions import ConflictError
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 class EchoArgs(BaseModel):
@@ -282,3 +282,4 @@ def test_build_graph_without_registry_still_runs():
         {"messages": [HumanMessage("hi")], "session_id": "s1"}
     ))
     assert result["final_response"] == "直接回答"
+

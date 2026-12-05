@@ -13,7 +13,7 @@ from app.tools.executor import ToolExecutor
 from app.tools.knowledge.tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
 from app.utils.markdown import extract_content_titles
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 @pytest.fixture
@@ -141,3 +141,4 @@ def test_ambiguous_fences_do_not_return_mismatched_section(point):
     result = execute("get_knowledge_content", {"knowledge_point_id": str(point.id), "chapter_keys": ["1"]})
     assert not result.ok
     assert result.content == ""
+

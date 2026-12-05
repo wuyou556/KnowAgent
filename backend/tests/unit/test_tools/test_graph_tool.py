@@ -17,7 +17,7 @@ from app.tools.executor import ToolExecutor
 from app.tools.graph_tool import make_graph_tool
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 class TopicArgs(BaseModel):
@@ -341,3 +341,4 @@ def test_caller_cancellation_propagates_to_child_graph():
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(run())
+

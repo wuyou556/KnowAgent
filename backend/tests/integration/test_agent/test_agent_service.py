@@ -10,7 +10,7 @@ from app.agent.graph import build_graph
 from app.agent.service import stream_agent
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
-from tests.agent_fakes import FailingFakeChatModel, make_llm
+from tests.integration.test_agent.agent_fakes import FailingFakeChatModel, make_llm
 
 
 def _collect(graph, text: str = "hi") -> list[dict]:
@@ -69,3 +69,4 @@ def test_llm_failure_becomes_agent_error_event():
     assert events[-1]["type"] == "agent_error"
     assert "upstream 503" not in events[-1]["message"]
     assert not any(e["type"] == "agent_completed" for e in events)
+

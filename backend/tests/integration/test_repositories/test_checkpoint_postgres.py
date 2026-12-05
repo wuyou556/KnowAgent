@@ -23,7 +23,7 @@ from app.agent.service import stream_agent
 from app.config import Settings, get_settings
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
-from tests.agent_fakes import make_llm
+from tests.integration.test_agent.agent_fakes import make_llm
 
 pytestmark = pytest.mark.postgres
 
@@ -167,3 +167,4 @@ def test_application_lifespan_reopens_persistent_graph(monkeypatch):
             assert second_connection.closed
 
     _run(run())
+
