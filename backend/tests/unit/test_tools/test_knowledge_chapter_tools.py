@@ -12,7 +12,7 @@ from app.agent.graph import build_graph
 from app.tools.executor import ToolExecutor
 from app.tools.knowledge.tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
-from app.utils.markdown import extract_content_titles
+from app.utils.markdown import extract_content_titles, extract_markdown_sections
 from tests.integration.test_agent.agent_fakes import make_llm
 
 
@@ -135,10 +135,8 @@ def test_real_postgres_section_reads_are_scoped_to_the_transaction():
             transaction.rollback()
 
 
-def test_ambiguous_fences_do_not_return_mismatched_section(point):
-    point.content = "````python\n```\n# 错误标题\n```\n````\n# 正确标题\n正文\n"
-    point.content_titles = extract_content_titles(point.content)
-    result = execute("get_knowledge_content", {"knowledge_point_id": str(point.id), "chapter_keys": ["1"]})
-    assert not result.ok
-    assert result.content == ""
-
+def test_long_fences_do_not_expose_inner_heading_as_section():
+    markdown = "````python\n```\n# 错误标题\n```\n````\n# 正确标题\n正文\n"
+    assert [item["title"] for item in extract_content_titles(markdown)] == ["正确标题"]
+    sections = extract_markdown_sections(markdown)
+    assert sections[1]["markdown"] == "# 正确标题\n正文\n"

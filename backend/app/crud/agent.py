@@ -127,30 +127,14 @@ def create_agent_message(
     turn_id: UUID,
     role: str,
     content: str,
-    attachment_name: str | None = None,
-    attachment_size: int | None = None,
-    attachment_object_key: str | None = None,
-    attachment_content_hash: str | None = None,
-    draft_markdown: str | None = None,
-    draft_revision: int | None = None,
-    draft_status: str | None = None,
-    draft_error: str | None = None,
-    draft_confirmed_revision: int | None = None,
+    attachments: list[dict] | None = None,
 ) -> AgentMessage:
     message = AgentMessage(
         session_id=session_id,
         turn_id=turn_id,
         role=role,
         content=content,
-        attachment_name=attachment_name,
-        attachment_size=attachment_size,
-        attachment_object_key=attachment_object_key,
-        attachment_content_hash=attachment_content_hash,
-        draft_markdown=draft_markdown,
-        draft_revision=draft_revision,
-        draft_status=draft_status,
-        draft_error=draft_error,
-        draft_confirmed_revision=draft_confirmed_revision,
+        attachments=attachments or [],
     )
     db.add(message)
     db.flush()
@@ -164,30 +148,6 @@ def get_agent_message(db: Session, session_id: UUID, message_id: UUID) -> AgentM
             AgentMessage.id == message_id,
         )
     ).scalar_one_or_none()
-
-
-def get_message_draft(
-    db: Session,
-    user_id: UUID,
-    session_id: UUID,
-    message_id: UUID,
-    *,
-    for_update: bool = False,
-) -> AgentMessage | None:
-    stmt = (
-        select(AgentMessage)
-        .join(AgentSession, AgentSession.id == AgentMessage.session_id)
-        .where(
-            AgentMessage.id == message_id,
-            AgentMessage.session_id == session_id,
-            AgentSession.user_id == user_id,
-            AgentMessage.role == "assistant",
-            AgentMessage.draft_markdown.is_not(None),
-        )
-    )
-    if for_update:
-        stmt = stmt.with_for_update()
-    return db.execute(stmt).scalar_one_or_none()
 
 
 def touch_agent_session(db: Session, session: AgentSession) -> None:

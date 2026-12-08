@@ -34,19 +34,19 @@ class MessageImportService:
                 AgentMessage.session_id == self.context.session_id,
                 AgentSession.user_id == self.context.user_id,
                 AgentMessage.role == "user",
-                AgentMessage.attachment_object_key == self.context.attachment_object_key,
             )
         ).scalar_one_or_none()
-        if message is None:
+        attachment = next((item for item in (message.attachments or []) if item.get("object_key") == self.context.attachment_object_key), None) if message is not None else None
+        if attachment is None:
             raise ValueError("当前消息附件不存在")
 
-        raw = self.storage._path(message.attachment_object_key).read_bytes()
+        raw = self.storage._path(attachment["object_key"]).read_bytes()
         text = raw.decode("utf-8")
         draft = self._to_draft(text)
         return {
             "status": "awaiting_review",
             "revision": 1,
-            "filename": message.attachment_name or "附件.md",
+            "filename": attachment["filename"],
             "draft_markdown": draft,
         }
 

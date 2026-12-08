@@ -1,0 +1,320 @@
+"""独立的 Markdown 知识导入工作流。"""
+
+import hashlib
+import json
+import logging
+from asyncio import wait_for
+from pathlib import Path
+
+from langchain.messages import HumanMessage, SystemMessage
+from langchain_core.exceptions import OutputParserException
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from openai import APIError
+from sqlalchemy import select
+
+from app.agent.context import ATTACHMENT_INLINE_LIMIT
+from app.config import get_settings
+from app.database import SessionLocal
+from app.exceptions import ConflictError
+from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
+from app.models.knowledge import Category
+from app.services.knowledge_import_service import KnowledgeImportService, parse_draft_markdown
+from app.services.knowledge_service import LocalFileStorage
+from app.workflows.knowledge_import.organize_markdown import PLAN_PROMPT, MarkdownSource
+from app.workflows.knowledge_import.schemas.common import ImportSourceStatus, KnowledgeImportInput
+from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
+from app.workflows.knowledge_import.state import KnowledgeImportState
+
+logger = logging.getLogger(__name__)
+
+
+def build_knowledge_import_graph(
+    llm=None, registry=None, checkpointer: BaseCheckpointSaver | None = None, *, model_factory=None,
+):
+    async def validate_source(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        with SessionLocal() as db:
+            message = db.execute(
+                select(AgentMessage).join(AgentSession, AgentSession.id == AgentMessage.session_id).where(
+                    AgentMessage.id == request.source_message_id,
+                    AgentMessage.session_id == request.session_id,
+                    AgentSession.user_id == request.user_id,
+                    AgentMessage.role == "user",
+                )
+            ).scalar_one_or_none()
+        attachments = message.attachments if message is not None else []
+        if request.source_attachment_id is None and len(attachments) == 1:
+            attachment = attachments[0]
+        else:
+            attachment = next((item for item in attachments if item.get("attachment_id") == str(request.source_attachment_id)), None)
+        if attachment is None or not all(attachment.get(key) for key in ("object_key", "filename", "size", "content_hash")):
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件消息不存在或附件不可用"}
+        if request.source_type.value != "markdown" or attachment.get("source_type") != "markdown" or Path(attachment["filename"]).suffix.lower() not in {".md", ".markdown"}:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "当前仅支持 Markdown 附件"}
+        return {
+            "source_metadata": {
+                "filename": attachment["filename"],
+                "object_key": attachment["object_key"],
+                "content_type": request.source_type.value,
+                "file_size": attachment["size"],
+                "content_hash": attachment["content_hash"],
+            },
+            "status": ImportSourceStatus.LOADING.value,
+            "error": None,
+        }
+
+    async def load_markdown(state: KnowledgeImportState):
+        metadata = state.get("source_metadata")
+        if metadata is None:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件信息缺失"}
+        if metadata["file_size"] >= ATTACHMENT_INLINE_LIMIT:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "较大的文本附件暂不支持解析"}
+        content = await LocalFileStorage(get_settings().UPLOAD_DIR).read(metadata["object_key"])
+        if len(content) != metadata["file_size"] or hashlib.sha256(content).hexdigest() != metadata["content_hash"]:
+            raise OSError("附件内容与记录不一致")
+        try:
+            markdown = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件不是有效的 UTF-8 Markdown 文件"}
+        if "\x00" in markdown:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "Markdown 附件包含空字符"}
+        return {"status": ImportSourceStatus.PARSING.value, "markdown_content": markdown}
+
+    async def parse_markdown(state: KnowledgeImportState):
+        markdown = state.get("markdown_content")
+        if markdown is None:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件内容缺失"}
+        if not markdown.strip():
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件内容为空"}
+        return {"status": ImportSourceStatus.BUILDING_DRAFT.value}
+
+    async def organize_markdown(state: KnowledgeImportState):
+        markdown = state["markdown_content"]
+        source = MarkdownSource(markdown)
+        if llm is None and model_factory is None:
+            # 未配置模型时，保留已经符合草稿结构的附件。
+            try:
+                parse_draft_markdown(markdown)
+                organized = markdown.rstrip("\r\n") + "\n"
+            except ConflictError:
+                organized = source.fallback()
+        else:
+            request = KnowledgeImportInput.model_validate(state["input"])
+            with SessionLocal() as db:
+                rows = db.execute(
+                    select(Category.id, Category.title)
+                    .where(Category.user_id == request.user_id)
+                    .order_by(Category.title, Category.id)
+                ).all()
+            categories = {category_id: title for category_id, title in rows}
+            try:
+                model = llm if llm is not None else model_factory()
+                organizer = model.with_structured_output(MarkdownOrganizationPlan, method="json_mode")
+                messages = [SystemMessage(PLAN_PROMPT), HumanMessage(json.dumps(source.model_payload(categories), ensure_ascii=False))]
+                output = await wait_for(organizer.ainvoke(messages), timeout=60)
+                plan = MarkdownOrganizationPlan.model_validate(output)
+                organized = source.render(plan, categories)
+            except (APIError, OutputParserException, TimeoutError, ValueError, ConflictError) as exc:
+                # 方案和模型错误可能包含原文或分类名称，日志仅记录错误类型。
+                logger.warning("笔记整理方案不可用，生成待定草稿：task_id=%s error=%s", request.task_id, type(exc).__name__)
+                organized = source.fallback()
+        return {"parsed_content": {"markdown": organized}}
+
+    async def build_draft(state: KnowledgeImportState):
+        markdown = (state.get("parsed_content") or {}).get("markdown")
+        if not isinstance(markdown, str) or not markdown.strip():
+            return {"status": ImportSourceStatus.FAILED.value, "error": "解析结果为空"}
+        parse_draft_markdown(markdown)
+        return {"status": ImportSourceStatus.AWAITING_REVIEW.value, "revision": 1, "draft": {"markdown": markdown, "revision": 1, "status": ImportSourceStatus.AWAITING_REVIEW.value}}
+
+    async def save_draft(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        if request.task_id is None:
+            return {}
+        with SessionLocal() as db:
+            task = _get_task(db, request)
+            if task is None:
+                raise ValueError("导入任务不存在")
+            if task.status == ImportSourceStatus.PARSING.value:
+                task.draft_markdown = state["draft"]["markdown"]
+                task.draft_revision = 1
+                task.status = ImportSourceStatus.AWAITING_REVIEW.value
+                task.error_code = None
+                task.error_message = None
+                db.commit()
+            elif task.status != ImportSourceStatus.AWAITING_REVIEW.value:
+                raise ValueError("导入任务状态不允许保存草稿")
+            return _draft_state(task)
+
+    async def review(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        task = None
+        if request.task_id is not None:
+            with SessionLocal() as db:
+                task = _get_task(db, request)
+                if task is None:
+                    raise ValueError("导入任务不存在")
+        status = task.status if task is not None else state.get("status")
+        draft = _draft_state(task)["draft"] if task is not None and task.draft_markdown is not None else state.get("draft")
+        feedback = interrupt({
+            "task_id": str(request.task_id),
+            "status": status,
+            "draft": draft,
+            "allowed_actions": (["edit", "confirm", "cancel"] if status == "awaiting_review" else (["edit", "confirm", "cancel"] if draft else ["retry", "cancel"])),
+        })
+        return {"feedback": feedback}
+
+    async def apply_edit(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        feedback = state.get("feedback") or {}
+        with SessionLocal() as db:
+            task = _get_task(db, request, for_update=True)
+            if task is None or task.status not in {ImportSourceStatus.AWAITING_REVIEW.value, ImportSourceStatus.FAILED.value}:
+                raise ConflictError("当前任务状态不允许编辑")
+            if feedback.get("revision") != task.draft_revision:
+                raise ConflictError("草稿版本已变化，请刷新后再编辑")
+            markdown = feedback.get("markdown")
+            if not isinstance(markdown, str) or not markdown.strip():
+                raise ConflictError("草稿内容不能为空")
+            task.draft_markdown = markdown
+            task.draft_revision = (task.draft_revision or 0) + 1
+            task.status = ImportSourceStatus.AWAITING_REVIEW.value
+            task.error_code = None
+            task.error_message = None
+            db.commit()
+            return _draft_state(task)
+
+    async def import_knowledge(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        revision = (state.get("feedback") or {}).get("revision")
+        with SessionLocal() as db:
+            task = _get_task(db, request, for_update=True)
+            if task is None:
+                raise ValueError("导入任务不存在")
+            if task.status == ImportSourceStatus.COMPLETED.value and task.confirmed_revision == revision:
+                return {"status": task.status}
+            if task.status not in {ImportSourceStatus.AWAITING_REVIEW.value, ImportSourceStatus.FAILED.value, ImportSourceStatus.IMPORTING.value}:
+                raise ConflictError("当前任务状态不允许确认")
+            if revision != task.draft_revision or task.draft_markdown is None:
+                raise ConflictError("草稿版本已变化，请刷新后再确认")
+
+            importer = None
+            try:
+                importer = KnowledgeImportService(db, request.user_id)
+                importer.import_markdown(task.draft_markdown)
+                # 知识数据和任务完成状态共用事务，进程退出后仍可重新确认原版本。
+                task.status = ImportSourceStatus.COMPLETED.value
+                task.confirmed_revision = task.draft_revision
+                task.error_code = None
+                task.error_message = None
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                if importer is not None:
+                    importer.cleanup()
+                if isinstance(exc, ConflictError):
+                    error_code, error_message = exc.code, exc.message
+                else:
+                    logger.exception("知识导入失败：task_id=%s", request.task_id)
+                    error_code, error_message = "IMPORT_FAILED", "草稿入库失败，请修改后重试"
+                failed = _get_task(db, request, for_update=True)
+                if failed is not None:
+                    failed.status = ImportSourceStatus.FAILED.value
+                    failed.error_code = error_code
+                    failed.error_message = error_message
+                    db.commit()
+                return {"status": ImportSourceStatus.FAILED.value, "error": error_message}
+        return {"status": ImportSourceStatus.COMPLETED.value, "error": None}
+
+    async def mark_cancelled(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        with SessionLocal() as db:
+            task = _get_task(db, request, for_update=True)
+            if task is None:
+                raise ValueError("导入任务不存在")
+            if task.status in {ImportSourceStatus.COMPLETED.value, ImportSourceStatus.CANCELLED.value}:
+                return {"status": task.status}
+            if task.status not in {ImportSourceStatus.AWAITING_REVIEW.value, ImportSourceStatus.FAILED.value}:
+                raise ConflictError("当前任务状态不允许取消")
+            task.status = ImportSourceStatus.CANCELLED.value
+            task.error_code = None
+            task.error_message = None
+            db.commit()
+        return {"status": ImportSourceStatus.CANCELLED.value}
+
+    async def mark_failed(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        with SessionLocal() as db:
+            task = _get_task(db, request, for_update=True)
+            if task is None:
+                raise ValueError("导入任务不存在")
+            task.status = ImportSourceStatus.FAILED.value
+            task.error_code = "PARSE_FAILED"
+            task.error_message = state.get("error") or "附件解析失败"
+            db.commit()
+        return {"status": ImportSourceStatus.FAILED.value}
+
+    async def retry_parsing(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        with SessionLocal() as db:
+            task = _get_task(db, request, for_update=True)
+            if task is None or task.status != "failed" or task.draft_markdown is not None:
+                raise ConflictError("当前任务状态不允许重新解析")
+            task.status = "parsing"
+            task.error_code = None
+            task.error_message = None
+            db.commit()
+        return {"status": "parsing", "error": None}
+
+    def route_if_success(state):
+        return "end" if state.get("status") == ImportSourceStatus.FAILED.value else "continue"
+
+    def route_feedback(state):
+        action = (state.get("feedback") or {}).get("action")
+        return action if action in {"edit", "confirm", "cancel", "retry"} else "end"
+
+    builder = StateGraph(KnowledgeImportState)
+    for name, node in (("validate_source", validate_source), ("load_markdown", load_markdown), ("parse_markdown", parse_markdown), ("organize_markdown", organize_markdown), ("build_draft", build_draft), ("save_draft", save_draft), ("review", review), ("apply_edit", apply_edit), ("import_knowledge", import_knowledge), ("mark_cancelled", mark_cancelled), ("mark_failed", mark_failed), ("retry_parsing", retry_parsing)):
+        builder.add_node(name, node)
+    builder.add_conditional_edges(START, lambda state: "review" if state.get("resume_existing") else "validate_source", {"review": "review", "validate_source": "validate_source"})
+    def route_failure(state):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        return "mark_failed" if request.task_id is not None else "end"
+
+    builder.add_conditional_edges("validate_source", lambda state: "end" if state.get("status") == ImportSourceStatus.FAILED.value and KnowledgeImportInput.model_validate(state["input"]).task_id is None else ("mark_failed" if state.get("status") == ImportSourceStatus.FAILED.value else "markdown"), {"markdown": "load_markdown", "mark_failed": "mark_failed", "end": END})
+    builder.add_conditional_edges("load_markdown", lambda state: route_failure(state) if state.get("status") == ImportSourceStatus.FAILED.value else "continue", {"continue": "parse_markdown", "mark_failed": "mark_failed", "end": END})
+    builder.add_conditional_edges("parse_markdown", lambda state: route_failure(state) if state.get("status") == ImportSourceStatus.FAILED.value else "continue", {"continue": "organize_markdown", "mark_failed": "mark_failed", "end": END})
+    builder.add_edge("organize_markdown", "build_draft")
+    builder.add_conditional_edges("build_draft", lambda state: route_failure(state) if state.get("status") == ImportSourceStatus.FAILED.value else "continue", {"continue": "save_draft", "mark_failed": "mark_failed", "end": END})
+    builder.add_conditional_edges("mark_failed", lambda state: "review" if KnowledgeImportInput.model_validate(state["input"]).task_id is not None else END, {"review": "review", END: END})
+    builder.add_edge("save_draft", "review")
+    builder.add_conditional_edges("review", route_feedback, {"edit": "apply_edit", "confirm": "import_knowledge", "cancel": "mark_cancelled", "retry": "retry_parsing", "end": END})
+    builder.add_edge("retry_parsing", "validate_source")
+    builder.add_edge("apply_edit", "review")
+    builder.add_conditional_edges("import_knowledge", route_if_success, {"continue": END, "end": "review"})
+    builder.add_edge("mark_cancelled", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _task_id(state):
+    return KnowledgeImportInput.model_validate(state["input"]).task_id
+
+
+def _get_task(db, request, *, for_update=False):
+    stmt = select(DocumentImportTask).join(AgentSession, AgentSession.id == DocumentImportTask.session_id).where(
+        DocumentImportTask.id == request.task_id,
+        DocumentImportTask.session_id == request.session_id,
+        DocumentImportTask.source_message_id == request.source_message_id,
+        DocumentImportTask.source_attachment_id == request.source_attachment_id,
+        AgentSession.user_id == request.user_id,
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _draft_state(task):
+    draft = {"markdown": task.draft_markdown or "", "revision": task.draft_revision or 1, "status": task.status}
+    return {"draft": draft, "revision": draft["revision"], "status": task.status}

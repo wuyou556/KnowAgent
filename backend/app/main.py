@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from app.config import get_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
+from app.llm.client import create_knowledge_organizer_model
+from app.workflows.knowledge_import.graph import build_knowledge_import_graph
 from app.api.v1 import api_router
 from app.exceptions import KnowAgentError, ConflictError, DuplicateError, NotFoundError
 
@@ -22,12 +24,18 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     async with open_checkpointer(settings) as checkpointer:
         graph = build_agent_runtime(checkpointer)
+        import_graph = build_knowledge_import_graph(
+            checkpointer=checkpointer, model_factory=create_knowledge_organizer_model,
+        )
+        graph.document_import_graph = import_graph
         app.state.agent_checkpointer = checkpointer
         app.state.agent_graph = graph
+        app.state.document_import_graph = import_graph
         try:
             yield
         finally:
             # 先撤下 Graph，再退出 Checkpointer 上下文关闭连接。
+            del app.state.document_import_graph
             del app.state.agent_graph
             del app.state.agent_checkpointer
 

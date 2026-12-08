@@ -126,7 +126,7 @@ class KnowledgeService:
                 self.db.flush()
             for point in category.knowledge_points:
                 point_id = uuid4()
-                content = point.content.strip()
+                content = point.content
                 content_bytes = content.encode("utf-8")
                 content_hash = hashlib.sha256(content_bytes).hexdigest()
                 object_key = self.storage.generate_knowledge_point_object_key(

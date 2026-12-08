@@ -29,7 +29,9 @@ langgraph-prebuilt==1.1.0
 langgraph-sdk==0.4.5
 langsmith==0.14.3
 Mako==1.4.3
+markdown-it-py==4.0.0
 MarkupSafe==3.0.3
+mdurl==0.1.2
 numpy==2.5.3
 openai==3.23.0
 orjson==3.12.0

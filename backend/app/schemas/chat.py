@@ -51,6 +51,7 @@ class MessageAttachment(BaseModel):
 class MessageDraft(BaseModel):
     """历史消息中可编辑的草稿卡片。"""
 
+    task_id: UUID
     markdown: str
     revision: int = Field(ge=1)
     status: Literal["awaiting_review", "importing", "completed", "failed", "cancelled"]
@@ -92,9 +93,12 @@ class DraftUpdateRequest(BaseModel):
         return value
 
 
-class DraftResponse(BaseModel):
-    message_id: UUID
-    draft: MessageDraft
+class DocumentImportTaskResponse(BaseModel):
+    task_id: UUID
+    source_message_id: UUID
+    status: Literal["parsing", "awaiting_review", "importing", "completed", "failed", "cancelled"]
+    draft: MessageDraft | None
+    error: str | None = None
 
 
 class DraftConfirmRequest(BaseModel):

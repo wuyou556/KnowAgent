@@ -13,7 +13,7 @@ from app.models.knowledge import (
     KnowledgePoint,
     KnowledgeChunk,
 )
-from app.models.agent import AgentMessage, AgentSession
+from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.models.auth import AuthRateLimit, LoginSession, User
 from app.models.user_memory import UserMemory
 

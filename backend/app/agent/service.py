@@ -23,6 +23,7 @@ async def stream_agent(
         "messages": [{"role": "user", "content": user_input}],
     }
 
+    # 旧版无用户认证兼容部分
     legacy_call = user_id is None
     user_id = user_id or UUID("00000000-0000-0000-0000-000000000000")
     thread_id = session_id if legacy_call else f"{user_id}:{session_id}"
@@ -37,6 +38,9 @@ async def stream_agent(
         message_id=getattr(attachment, "message_id", None) if attachment else None,
         attachment_name=attachment.filename if attachment else None,
         attachment_object_key=attachment.object_key if attachment else None,
+        document_import_graph=getattr(graph, "document_import_graph", None),
+        attachment_size=attachment.size if attachment else None,
+        attachment_text=getattr(attachment, "model_text", None),
     )
 
     try:

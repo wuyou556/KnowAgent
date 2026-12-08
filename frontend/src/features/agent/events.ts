@@ -16,7 +16,7 @@ export function applyAgentEvent(message: ChatMessage, event: AgentEvent): void {
     const statuses = ['awaiting_review', 'importing', 'completed', 'failed', 'cancelled'] as const
     const status = statuses.includes(event.data.status as (typeof statuses)[number]) ? event.data.status as (typeof statuses)[number] : 'awaiting_review'
     if (event.data.message_id) message.message_id = event.data.message_id
-    message.draft = { markdown: event.data.draft_markdown ?? '', revision: event.data.revision ?? 1, status, error: null, confirmed_revision: null }
+    message.draft = { task_id: event.data.task_id ?? '', markdown: event.data.draft_markdown ?? '', revision: event.data.revision ?? 1, status, error: null, confirmed_revision: null }
   }
   if (event.type === 'agent_completed') { message.content = event.data.final_response; message.status = 'complete' }
   if (event.type === 'agent_error') { message.status = 'failed'; message.error = event.data.message; message.errorCode = event.data.code }

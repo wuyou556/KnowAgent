@@ -61,9 +61,9 @@
               <div v-if="message.content" class="agent-markdown" @click="copyCode" v-html="renderMarkdown(message.content)"></div>
               <section v-if="message.draft" class="message-draft-card" aria-label="文档解析草稿">
                 <header><strong>文档结构草稿</strong><span>版本 {{ message.draft.revision }} · {{ message.draft.status === 'awaiting_review' ? '待检查' : message.draft.status }}</span></header>
-                <textarea v-model="message.draft.markdown" aria-label="编辑 Markdown 草稿" :disabled="message.draft.status !== 'awaiting_review' || savingDraftId === message.message_id"></textarea>
+                <textarea v-model="message.draft.markdown" aria-label="编辑 Markdown 草稿" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id"></textarea>
                 <p v-if="message.draft.error" role="alert">{{ message.draft.error }}</p>
-                <div class="message-draft-card__actions"><button type="button" :disabled="message.draft.status !== 'awaiting_review' || savingDraftId === message.message_id" @click="saveMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在保存…' : '保存草稿' }}</button><button type="button" :disabled="message.draft.status !== 'awaiting_review' || savingDraftId === message.message_id" @click="confirmMessageDraft(message)">确认入库</button></div>
+                <div class="message-draft-card__actions"><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="saveMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在保存…' : '保存草稿' }}</button><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="confirmMessageDraft(message)">确认入库</button></div>
               </section>
               <p v-if="message.status === 'running' && !message.content" class="agent-thinking" role="status">正在思考…</p>
               <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">
@@ -259,12 +259,12 @@ async function confirmMessageDraft(message: ChatMessage) {
   if (!message.message_id || !message.draft || savingDraftId.value) return
   savingDraftId.value = message.message_id
   try {
-    const saved = await confirmAgentDraft(sessionId.value, message.message_id, message.draft.revision)
+    const saved = await confirmAgentDraft(sessionId.value, message.draft.task_id, message.draft.revision)
     message.draft.markdown = saved.markdown
     message.draft.revision = saved.revision
     message.draft.status = saved.status as NonNullable<ChatMessage['draft']>['status']
-    message.draft.confirmed_revision = saved.revision
-    message.draft.error = null
+    message.draft.confirmed_revision = saved.confirmed_revision
+    message.draft.error = saved.error
   } catch (error) {
     message.draft.error = error instanceof Error ? error.message : '草稿入库失败，请稍后重试。'
   } finally { savingDraftId.value = null }
@@ -274,7 +274,7 @@ async function saveMessageDraft(message: ChatMessage) {
   if (!message.message_id || !message.draft || savingDraftId.value) return
   savingDraftId.value = message.message_id
   try {
-    const saved = await updateAgentDraft(sessionId.value, message.message_id, message.draft.markdown, message.draft.revision)
+    const saved = await updateAgentDraft(sessionId.value, message.draft.task_id, message.draft.markdown, message.draft.revision)
     message.draft.markdown = saved.markdown
     message.draft.revision = saved.revision
     message.draft.status = saved.status as NonNullable<ChatMessage['draft']>['status']

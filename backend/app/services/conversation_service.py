@@ -1,12 +1,14 @@
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import AsyncIterator
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.context import ATTACHMENT_INLINE_LIMIT
 from app.agent.service import stream_agent
 from app.crud.agent import (
     create_agent_message,
@@ -18,11 +20,10 @@ from app.crud.agent import (
     touch_agent_session,
 )
 from app.exceptions import ConflictError, NotFoundError
-from app.models.agent import AgentMessage, AgentSession
+from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.schemas.chat import (
     AgentSessionListItem,
     AgentSessionListResponse,
-    DraftResponse,
     HistoryMessage,
     HistoryResponse,
     MessageAttachment,
@@ -43,6 +44,8 @@ class AttachmentData:
     object_key: str
     content_hash: str
     message_id: UUID | None = None
+    attachment_id: UUID = field(default_factory=uuid4)
+    model_text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -97,7 +100,7 @@ class ConversationService:
         self._assert_session(session_id)
         self.knowledge._validate_filename(filename)
         self.knowledge._validate_size(content)
-        self.knowledge._validate_encoding(content)
+        markdown = self.knowledge._validate_encoding(content)
         content_hash = self.knowledge._calculate_hash(content)
         key = f"users/{self.user_id}/agent-messages/{session_id}/{uuid4()}.md"
         await self.knowledge.storage.save(key, content)
@@ -106,6 +109,7 @@ class ConversationService:
             size=len(content),
             object_key=key,
             content_hash=content_hash,
+            model_text=markdown if len(content) < ATTACHMENT_INLINE_LIMIT else None,
         )
 
     async def discard_attachment(self, attachment: AttachmentData | None) -> None:
@@ -146,10 +150,11 @@ class ConversationService:
                 turn_id=turn_id,
                 role="user",
                 content=content,
-                attachment_name=attachment.filename if attachment else None,
-                attachment_size=attachment.size if attachment else None,
-                attachment_object_key=attachment.object_key if attachment else None,
-                attachment_content_hash=attachment.content_hash if attachment else None,
+                attachments=[{
+                    "attachment_id": str(attachment.attachment_id), "filename": attachment.filename,
+                    "source_type": "markdown", "size": attachment.size,
+                    "object_key": attachment.object_key, "content_hash": attachment.content_hash,
+                }] if attachment else [],
             )
             touch_agent_session(self.db, session)
             self.db.commit()
@@ -176,13 +181,7 @@ class ConversationService:
             raise
 
         if attachment is not None:
-            attachment = AttachmentData(
-                message_id=user_message.id,
-                filename=attachment.filename,
-                size=attachment.size,
-                object_key=attachment.object_key,
-                content_hash=attachment.content_hash,
-            )
+            attachment = replace(attachment, message_id=user_message.id)
         return PreparedTurn(session_id, turn_id, content, attachment, None, getattr(user_message, "id", None))
 
     async def stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
@@ -217,11 +216,22 @@ class ConversationService:
                     turn_id=prepared.turn_id,
                     role="assistant",
                     content=str(event.get("final_response", "")),
-                    draft_markdown=draft_data.get("draft_markdown") if draft_data else None,
-                    draft_revision=draft_data.get("revision", 1) if draft_data else None,
-                    draft_status=draft_data.get("status", "awaiting_review") if draft_data else None,
-                    draft_error=draft_data.get("error") if draft_data else None,
                 )
+                if draft_data is not None:
+                    task = self.db.execute(
+                        select(DocumentImportTask)
+                        .join(AgentSession, AgentSession.id == DocumentImportTask.session_id)
+                        .where(
+                            DocumentImportTask.id == UUID(draft_data["task_id"]),
+                            DocumentImportTask.session_id == prepared.session_id,
+                            DocumentImportTask.source_message_id == UUID(draft_data["source_message_id"]),
+                            AgentSession.user_id == self.user_id,
+                        )
+                        .with_for_update(of=DocumentImportTask)
+                    ).scalar_one_or_none()
+                    if task is None:
+                        raise ValueError("导入任务不存在")
+                    task.display_message_id = assistant_message.id
                 session = get_agent_session(self.db, prepared.session_id, self.user_id)
                 if session is not None:
                     touch_agent_session(self.db, session)
@@ -246,10 +256,11 @@ class ConversationService:
                 if assistant is not None:
                     yield {
                         "type": "draft_ready",
+                        "task_id": str(task.id),
                         "message_id": str(assistant.id),
-                        "revision": assistant.draft_revision or 1,
-                        "status": assistant.draft_status or "awaiting_review",
-                        "draft_markdown": assistant.draft_markdown or "",
+                        "revision": draft_data.get("revision", 1),
+                        "status": draft_data.get("status", "awaiting_review"),
+                        "draft_markdown": draft_data["draft_markdown"],
                     }
             yield event
 
@@ -258,6 +269,8 @@ class ConversationService:
         if session is None:
             raise NotFoundError("Agent 会话不存在")
         message_block = list_agent_messages(self.db, session_id, limit, before_id)
+        rows = message_block.get("items", [])
+        task_map = self._history_drafts(session_id, rows)
         return HistoryResponse(
             session_id=session.id,
             title=session.title,
@@ -265,8 +278,18 @@ class ConversationService:
             next_cursor=message_block.get("next_cursor"),
             created_at=session.created_at,
             updated_at=session.updated_at,
-            messages=[self._history_message(item) for item in message_block.get("items", [])],
+            messages=[self._history_message(item, task_map.get(item.id)) for item in rows],
         )
+
+    def _history_drafts(self, session_id: UUID, rows: list) -> dict:
+        ids = [row.id for row in rows if row.role == "assistant"]
+        if not ids:
+            return {}
+        tasks = self.db.execute(select(DocumentImportTask).where(
+            DocumentImportTask.session_id == session_id,
+            DocumentImportTask.display_message_id.in_(ids),
+        ).order_by(DocumentImportTask.created_at, DocumentImportTask.id)).scalars().all()
+        return {task.display_message_id: task for task in tasks if task.draft_markdown is not None}
 
     def _assert_session(self, session_id: UUID) -> None:
         if get_agent_session(self.db, session_id, self.user_id) is None:
@@ -282,21 +305,22 @@ class ConversationService:
         )
 
     @staticmethod
-    def _history_message(message: AgentMessage) -> HistoryMessage:
+    def _history_message(message: AgentMessage, task: DocumentImportTask | None = None) -> HistoryMessage:
         attachment = None
-        attachment_name = getattr(message, "attachment_name", None)
-        attachment_size = getattr(message, "attachment_size", None)
+        items = getattr(message, "attachments", None) or []
+        attachment_name = items[0].get("filename") if items else None
+        attachment_size = items[0].get("size") if items else None
         if attachment_name is not None and attachment_size is not None:
             attachment = MessageAttachment(filename=attachment_name, size=attachment_size)
-        draft_markdown = getattr(message, "draft_markdown", None)
         draft = None
-        if draft_markdown is not None:
+        if task is not None:
             draft = MessageDraft(
-                markdown=draft_markdown,
-                revision=getattr(message, "draft_revision", None) or 1,
-                status=getattr(message, "draft_status", None) or "awaiting_review",
-                error=getattr(message, "draft_error", None),
-                confirmed_revision=getattr(message, "draft_confirmed_revision", None),
+                task_id=task.id,
+                markdown=task.draft_markdown,
+                revision=task.draft_revision,
+                status=task.status,
+                error=task.error_message,
+                confirmed_revision=task.confirmed_revision,
             )
         return HistoryMessage(
             message_id=message.id,
@@ -316,10 +340,12 @@ class ConversationService:
 
     @staticmethod
     def _attachment_from_message(message: AgentMessage) -> AttachmentData | None:
-        name = getattr(message, "attachment_name", None)
-        size = getattr(message, "attachment_size", None)
-        object_key = getattr(message, "attachment_object_key", None)
-        content_hash = getattr(message, "attachment_content_hash", None)
+        items = getattr(message, "attachments", None) or []
+        item = items[0] if items else {}
+        name = item.get("filename")
+        size = item.get("size")
+        object_key = item.get("object_key")
+        content_hash = item.get("content_hash")
         if not all((name, size, object_key, content_hash)):
             return None
         return AttachmentData(
@@ -328,16 +354,19 @@ class ConversationService:
             object_key=object_key,
             content_hash=content_hash,
             message_id=message.id,
+            attachment_id=UUID(item["attachment_id"]),
         )
 
     @staticmethod
     def _attachment_fingerprint(value: AgentMessage | AttachmentData | None) -> tuple[str, int, str] | None:
         if value is None:
             return None
-        if hasattr(value, "attachment_name"):
-            name = getattr(value, "attachment_name", None)
-            size = getattr(value, "attachment_size", None)
-            digest = getattr(value, "attachment_content_hash", None)
+        if hasattr(value, "attachments"):
+            items = value.attachments or []
+            item = items[0] if items else {}
+            name = item.get("filename")
+            size = item.get("size")
+            digest = item.get("content_hash")
             if name is None or size is None or digest is None:
                 return None
             return name, size, digest

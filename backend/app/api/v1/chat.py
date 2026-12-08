@@ -15,12 +15,11 @@ from app.api.v1.auth import get_current_user
 from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
 from app.exceptions import ConflictError, NotFoundError
-from app.exceptions.message import DraftNotFoundError
 from app.models.auth import User
 from app.schemas.chat import (
     ChatRequest,
     DraftConfirmRequest,
-    DraftResponse,
+    DocumentImportTaskResponse,
     DraftUpdateRequest,
     AgentSessionListResponse,
     HistoryResponse,
@@ -28,7 +27,7 @@ from app.schemas.chat import (
     SessionResponse,
 )
 from app.services.conversation_service import ConversationService
-from app.services.message_draft_service import MessageDraftService
+from app.services.document_import_application_service import DocumentImportApplicationService
 
 logger = logging.getLogger(__name__)
 
@@ -105,85 +104,40 @@ def get_history(
         )
 
 
-@router.get(
-    "/sessions/{session_id}/messages/{message_id}/draft",
-    response_model=DraftResponse,
-)
-def get_draft(
+def get_document_import_service(
+    request: Request,
     session_id: UUID,
-    message_id: UUID,
-    db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-) -> DraftResponse | JSONResponse:
-    try:
-        return MessageDraftService(db, user.id, session_id).get_draft(message_id)
-    except DraftNotFoundError:
-        return JSONResponse(
-            status_code=status.HTTP_404_NOT_FOUND,
-            content=_error_body("DRAFT_NOT_FOUND", "草稿不存在"),
-        )
+) -> DocumentImportApplicationService:
+    graph = getattr(request.app.state, "document_import_graph", None)
+    if graph is None:
+        raise RuntimeError("文档导入工作流尚未初始化")
+    return DocumentImportApplicationService(graph, user.id, session_id)
 
 
-@router.post(
-    "/sessions/{session_id}/messages/{message_id}/draft/confirm",
-    response_model=DraftResponse,
-)
-def confirm_draft(
-    session_id: UUID,
-    message_id: UUID,
-    body: DraftConfirmRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-) -> DraftResponse | JSONResponse:
-    try:
-        return MessageDraftService(db, user.id, session_id).confirm_draft(message_id, body)
-    except DraftNotFoundError:
-        return JSONResponse(
-            status_code=status.HTTP_404_NOT_FOUND,
-            content=_error_body("DRAFT_NOT_FOUND", "草稿不存在"),
-        )
-    except ConflictError as exc:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=_error_body("DRAFT_CONFLICT", exc.message),
-        )
-    except SQLAlchemyError:
-        logger.exception("草稿入库失败：session_id=%s message_id=%s", session_id, message_id)
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=_error_body("DRAFT_STORE_UNAVAILABLE", "草稿暂时无法入库，请稍后重试"),
-        )
+@router.get("/sessions/{session_id}/import-tasks/{task_id}", response_model=DocumentImportTaskResponse)
+async def get_import_task(task_id: UUID, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.get(task_id)
 
 
-@router.patch(
-    "/sessions/{session_id}/messages/{message_id}/draft",
-    response_model=DraftResponse,
-)
-def update_draft(
-    session_id: UUID,
-    message_id: UUID,
-    body: DraftUpdateRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-) -> DraftResponse | JSONResponse:
-    try:
-        return MessageDraftService(db, user.id, session_id).update_draft(message_id, body)
-    except DraftNotFoundError:
-        return JSONResponse(
-            status_code=status.HTTP_404_NOT_FOUND,
-            content=_error_body("DRAFT_NOT_FOUND", "草稿不存在"),
-        )
-    except ConflictError as exc:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=_error_body("DRAFT_CONFLICT", exc.message),
-        )
-    except SQLAlchemyError:
-        logger.exception("草稿保存失败：session_id=%s message_id=%s", session_id, message_id)
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=_error_body("DRAFT_STORE_UNAVAILABLE", "草稿暂时无法保存，请稍后重试"),
-        )
+@router.patch("/sessions/{session_id}/import-tasks/{task_id}", response_model=DocumentImportTaskResponse)
+async def edit_import_task(task_id: UUID, body: DraftUpdateRequest, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.edit(task_id, body.revision, body.markdown)
+
+
+@router.post("/sessions/{session_id}/import-tasks/{task_id}/confirm", response_model=DocumentImportTaskResponse)
+async def confirm_import_task(task_id: UUID, body: DraftConfirmRequest, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.confirm(task_id, body.revision)
+
+
+@router.post("/sessions/{session_id}/import-tasks/{task_id}/cancel", response_model=DocumentImportTaskResponse)
+async def cancel_import_task(task_id: UUID, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.cancel(task_id)
+
+
+@router.post("/sessions/{session_id}/import-tasks/{task_id}/retry", response_model=DocumentImportTaskResponse)
+async def retry_import_task(task_id: UUID, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.retry(task_id)
 
 
 @router.post(
@@ -339,7 +293,7 @@ def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
     if event == "draft_ready":
         return {
             key: data[key]
-            for key in ("message_id", "revision", "status", "draft_markdown")
+            for key in ("task_id", "message_id", "revision", "status", "draft_markdown")
             if key in data
         }
     if event == "agent_completed":

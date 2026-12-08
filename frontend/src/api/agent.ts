@@ -45,7 +45,7 @@ function isHistoryMessage(value: unknown): boolean {
   if (item.draft !== undefined && item.draft !== null) {
     if (typeof item.draft !== 'object' || item.draft === null) return false
     const draft = item.draft as Record<string, unknown>
-    if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string' || !(draft.error === null || typeof draft.error === 'string') || !(draft.confirmed_revision === null || Number.isInteger(draft.confirmed_revision))) return false
+    if (typeof draft.task_id !== 'string' || typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string' || !(draft.error === null || typeof draft.error === 'string') || !(draft.confirmed_revision === null || Number.isInteger(draft.confirmed_revision))) return false
   }
   return true
 }
@@ -74,8 +74,8 @@ export async function createAgentSession(title?: string, signal?: AbortSignal): 
   return data
 }
 
-export async function confirmAgentDraft(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string }> {
-  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/draft/confirm`, {
+export async function confirmAgentDraft(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string; error: string | null; confirmed_revision: number | null }> {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/import-tasks/${encodeURIComponent(messageId)}/confirm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ revision }),
@@ -85,12 +85,12 @@ export async function confirmAgentDraft(sessionId: string, messageId: string, re
   const value: unknown = await response.json()
   if (!value || typeof value !== 'object' || !('draft' in value) || !value.draft || typeof value.draft !== 'object') throw new Error('草稿响应格式无效。')
   const draft = value.draft as Record<string, unknown>
-  if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string') throw new Error('草稿响应格式无效。')
-  return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status }
+  if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string' || !(draft.error === null || typeof draft.error === 'string') || !(draft.confirmed_revision === null || Number.isInteger(draft.confirmed_revision))) throw new Error('草稿响应格式无效。')
+  return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status, error: draft.error as string | null, confirmed_revision: draft.confirmed_revision as number | null }
 }
 
 export async function updateAgentDraft(sessionId: string, messageId: string, markdown: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string }> {
-  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/draft`, {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/import-tasks/${encodeURIComponent(messageId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ markdown, revision }),
@@ -131,7 +131,7 @@ function parseFrame(frame: string): AgentEvent | null {
   const data: unknown = JSON.parse(lines.join('\n'))
   if (!data || typeof data !== 'object') throw new Error('收到无效的聊天事件。')
   const d = data as Record<string, unknown>
-  const valid = type === 'agent_started' || (type === 'message_delta' && typeof d.content === 'string') || (type === 'draft_ready' && (d.message_id === undefined || typeof d.message_id === 'string') && (d.revision === undefined || Number.isInteger(d.revision)) && (d.status === undefined || typeof d.status === 'string') && (d.draft_markdown === undefined || typeof d.draft_markdown === 'string')) || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
+  const valid = type === 'agent_started' || (type === 'message_delta' && typeof d.content === 'string') || (type === 'draft_ready' && (d.task_id === undefined || typeof d.task_id === 'string') && (d.message_id === undefined || typeof d.message_id === 'string') && (d.revision === undefined || Number.isInteger(d.revision)) && (d.status === undefined || typeof d.status === 'string') && (d.draft_markdown === undefined || typeof d.draft_markdown === 'string')) || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
   if (!valid) throw new Error('收到无效的聊天事件。')
   return { type, data } as AgentEvent
 }

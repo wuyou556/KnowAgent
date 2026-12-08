@@ -1,164 +1,91 @@
 """用于知识持久化的小型、确定性 Markdown 辅助函数。"""
 
 import re
+from dataclasses import dataclass
+
+from markdown_it import MarkdownIt
 
 
-_ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*$")
-_SETEXT_HEADING = re.compile(r"^ {0,3}(=+|-+)\s*$")
+_BLOCK_PARSER = MarkdownIt().enable("table")
 
 
-def _heading_title(raw: str) -> str:
-    title = raw.strip()
-    if title.endswith("#"):
-        title = title.rstrip("#").rstrip()
-    return title
+@dataclass(frozen=True)
+class MarkdownHeading:
+    end: int
+    level: int
+    title: str
+    atx: bool
 
 
-def extract_content_titles(markdown: str) -> list[dict]:
-    """Extract ordered heading metadata while ignoring fenced code blocks."""
-    lines = markdown.splitlines()
-    headings: list[tuple[int, str]] = []
-    in_fence = False
-    fence_marker = ""
-    index = 0
+def split_markdown_lines(markdown: str) -> list[str]:
+    """按 Markdown 的换行规则切分，保留正文中的其他字符。"""
+    return markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
-    while index < len(lines):
-        line = lines[index]
-        stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            marker = stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-            index += 1
+
+def strip_blank_lines(lines: list[str]) -> str:
+    """清除首尾空行，保留首行缩进和正文行末空格。"""
+    start, end = 0, len(lines)
+    while start < end and not lines[start].strip(" \t"):
+        start += 1
+    while end > start and not lines[end - 1].strip(" \t"):
+        end -= 1
+    return "\n".join(lines[start:end])
+
+
+def parse_markdown_blocks(markdown: str) -> tuple[list[tuple[int, int, MarkdownHeading | None]], bool]:
+    """返回顶层块的原文行区间、标题和全文是否有引用定义。"""
+    env = {}
+    tokens = _BLOCK_PARSER.parse(markdown, env)
+    blocks = []
+    for index, token in enumerate(tokens):
+        if token.level != 0 or token.map is None:
             continue
+        start, end = token.map
+        heading = None
+        if token.type == "heading_open":
+            heading = MarkdownHeading(end, int(token.tag[1]), tokens[index + 1].content, token.markup.startswith("#"))
+        blocks.append((start, end, heading))
+    return blocks, bool(env.get("references"))
 
-        if not in_fence:
-            match = _ATX_HEADING.match(line)
-            if match:
-                title = _heading_title(match.group(2))
-                if title:
-                    headings.append((len(match.group(1)), title))
-                    index += 1
-                    continue
 
-            if index + 1 < len(lines) and line.strip() and _SETEXT_HEADING.match(lines[index + 1]):
-                marker = lines[index + 1].strip()[0]
-                headings.append((1 if marker == "=" else 2, line.strip()))
-                index += 2
-                continue
-
-        index += 1
-
+def _outline(markdown: str) -> list[tuple[int, dict]]:
+    blocks, _ = parse_markdown_blocks(markdown)
     stack: list[tuple[int, str]] = []
-    result: list[dict] = []
-    for order, (level, title) in enumerate(headings, start=1):
+    result = []
+    for start, _, heading in blocks:
+        if heading is None or not heading.title.strip():
+            continue
+        level, title = heading.level, heading.title.strip()
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))
-        result.append(
-            {
-                "chapter_key": str(order),
-                "title": title,
-                "level": level,
-                "path": [item[1] for item in stack],
-                "order": order,
-            }
-        )
+        order = len(result) + 1
+        result.append((start, {
+            "chapter_key": str(order),
+            "title": title,
+            "level": level,
+            "path": [item[1] for item in stack],
+            "order": order,
+        }))
     return result
 
 
+def extract_content_titles(markdown: str) -> list[dict]:
+    """返回顶层标题的有序目录，忽略代码和其他容器内部的标题。"""
+    return [item for _, item in _outline(markdown)]
+
+
 def extract_markdown_sections(markdown: str) -> list[dict]:
-    """Split Markdown into non-overlapping level-1/2 sections.
-
-    Level-1 headings define root sections.
-    Level-2 headings define section boundaries.
-    Level-3+ headings remain inside their parent section.
-    """
-    lines = markdown.splitlines(keepends=True)
-    starts = []
-    fence_char = None
-    fence_length = 0
-    i = 0
-
-    while i < len(lines):
-        line = lines[i].rstrip("\r\n")
-        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-
-        if fence:
-            marker = fence.group(1)
-            if fence_char is None:
-                fence_char, fence_length = marker[0], len(marker)
-            elif (
-                marker[0] == fence_char
-                and len(marker) >= fence_length
-                and not line[fence.end():].strip()
-            ):
-                fence_char = None
-            i += 1
-            continue
-
-        if fence_char is None:
-            match = _ATX_HEADING.match(line)
-
-            if match:
-                level = len(match.group(1))
-                if level <= 2 and _heading_title(match.group(2)):
-                    starts.append(i)
-
-            elif (
-                i + 1 < len(lines)
-                and line.strip()
-                and _SETEXT_HEADING.match(lines[i + 1].rstrip("\r\n"))
-            ):
-                marker = lines[i + 1].strip()[0]
-                level = 1 if marker == "=" else 2
-                if level <= 2:
-                    starts.append(i)
-                i += 1
-
-        i += 1
-
-    # 只保留一级和二级标题的元数据
-    titles = [
-        item
-        for item in extract_content_titles(markdown)
-        if item["level"] <= 2
-    ]
-
-    if len(starts) != len(titles):
-        raise ValueError("Markdown 标题解析不一致，无法生成 Section")
-
-    if not starts:
-        return (
-            [{"chapter_key": "preamble", "title": "",
-              "path": [], "markdown": markdown}]
-            if markdown.strip()
-            else []
-        )
-
+    """在顶层一级和二级标题处分段，保留前言和原始行尾。"""
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", markdown)
+    starts = [(start, title) for start, title in _outline(markdown) if title["level"] <= 2]
     result = []
+    preamble_end = starts[0][0] if starts else len(lines)
+    preamble = "".join(lines[:preamble_end])
+    if preamble.strip():
+        result.append({"chapter_key": "preamble", "title": "", "path": [], "markdown": preamble})
 
-    # 保留第一个一级/二级标题之前的正文
-    if ''.join(lines[:starts[0]]).strip():
-        result.append({
-            "chapter_key": "preamble",
-            "title": "",
-            "path": [],
-            "markdown": ''.join(lines[:starts[0]])
-        })
-
-    # 按一级、二级标题切分
-    for index, (start, title) in enumerate(zip(starts, titles), start=1):
-        end = starts[index] if index < len(starts) else len(lines)
-
-        result.append({
-            **title,
-            "chapter_key": str(index),
-            "order": index,
-            "markdown": ''.join(lines[start:end])
-        })
-
+    ends = [start for start, _ in starts[1:]] + [len(lines)]
+    for (start, title), end in zip(starts, ends):
+        result.append({**title, "markdown": "".join(lines[start:end])})
     return result
