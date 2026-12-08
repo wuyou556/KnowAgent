@@ -15,12 +15,14 @@
     <template v-else-if="name === 'minus'"><path d="M6 12h12" /></template>
     <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14" /></template>
     <template v-else-if="name === 'more'"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none" /></template>
+    <template v-else-if="name === 'paperclip'"><path d="m21 11.5-8.5 8.5a5 5 0 0 1-7.1-7.1l8.9-8.9a3.5 3.5 0 0 1 5 5L10.4 18a2 2 0 0 1-2.8-2.8l8-8" /></template>
+    <template v-else-if="name === 'logout'"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10" /></template>
     <template v-else-if="name === 'refresh'"><path d="M20 11a8 8 0 0 0-14.7-3L4 10" /><path d="M4 5v5h5M4 13a8 8 0 0 0 14.7 3L20 14" /><path d="M20 19v-5h-5" /></template>
   </svg>
 </template>
 <script setup lang="ts">
 withDefaults(defineProps<{
-  name: 'library' | 'book' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus' | 'plus' | 'more' | 'refresh'
+  name: 'library' | 'book' | 'upload' | 'file' | 'search' | 'check' | 'alert' | 'clock' | 'close' | 'menu' | 'chevron' | 'spark' | 'minus' | 'plus' | 'more' | 'refresh' | 'paperclip' | 'logout'
   size?: number
 }>(), { size: 20 })
 </script>

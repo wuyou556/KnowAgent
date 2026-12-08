@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell" @keydown.esc="sidebarOpen = false">
-    <template v-if="route.name === 'agent'">
+    <template v-if="route.name === 'agent' || route.name === 'knowledge'">
       <RouterView :key="route.path" />
     </template>
     <template v-else>
@@ -8,6 +8,7 @@
       <AppSidebar :open="sidebarOpen" @close="sidebarOpen = false" @navigate="sidebarOpen = false" />
       <button v-if="sidebarOpen" class="sidebar-scrim" type="button" aria-label="关闭导航遮罩" @click="sidebarOpen = false"></button>
       <div class="app-shell__body">
+        <AppNav />
         <header class="workspace-header">
           <div class="workspace-header__trail">
             <button ref="menuButton" class="mobile-header__menu icon-button" type="button" aria-label="打开导航" aria-controls="main-navigation" :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen"><AppIcon name="menu" /></button>
@@ -24,6 +25,7 @@
 import { ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import AppSidebar from '../components/navigation/AppSidebar.vue'
+import AppNav from '../components/navigation/AppNav.vue'
 import AppIcon from '../components/common/AppIcon.vue'
 
 const sidebarOpen = ref(false)
