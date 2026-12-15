@@ -48,7 +48,7 @@ def test_load_skill_is_tool_result_and_survives_across_turns(tmp_path):
         tool = next(message for message in result["messages"] if isinstance(message, ToolMessage))
         assert "版本一正文" in tool.content and tool.status == "success"
         assert "learn: 学习方法" in llm.calls[0][0].content
-        assert "当前消息附有附件" in llm.calls[0][0].content
+        assert llm.calls[1][0] == llm.calls[0][0]
         assert "版本一正文" not in llm.calls[1][0].content
         assert any(isinstance(message, ToolMessage) and "版本一正文" in message.content for message in llm.calls[1])
         assert "active_skills" not in result and "loaded_skills" not in result

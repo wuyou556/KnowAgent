@@ -111,6 +111,7 @@ async def test_upload_uses_image_message_for_main_model_and_tool_loop(chat_data)
         image = await client.get(image_path)
         assert image.content == png() and image.headers["content-type"] == "image/png"
     assert len(model.calls) == 2
+    assert model.calls[1][:len(model.calls[0])] == model.calls[0]
     for call in model.calls:
         message = next(message for message in call if isinstance(message, HumanMessage))
         assert message.content[1]["image_url"]["url"].startswith("data:image/png;base64,")

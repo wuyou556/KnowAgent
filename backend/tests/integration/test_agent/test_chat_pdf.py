@@ -137,6 +137,7 @@ async def test_history_pdf_refreshes_expired_file_only_after_selection(chat_data
     assert json.loads(listing.text)["items"][0]["filename"] == "课件.pdf"
     assert "file-api-" not in listing.text and "object_key" not in listing.text
     assert file_blocks(model.calls[0]) == file_blocks(model.calls[1]) == []
+    assert model.calls[2][0] == model.calls[1][0] == model.calls[0][0]
     assert file_blocks(model.calls[2]) == [("human", {"type": "file", "file_id": "file-api-pdf-2"})]
     assert pdf_files[0] == ["POST", "GET", "POST"]
     turn = data.conversation.prepare_turn(data.session_id, uuid4(), "普通问题")

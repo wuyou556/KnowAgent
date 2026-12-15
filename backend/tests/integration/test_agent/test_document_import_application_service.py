@@ -456,12 +456,14 @@ async def test_current_attachment_is_sent_to_model_by_size(setup_import, monkeyp
         assert events[-1]["type"] == "agent_completed"
         assert db.get(AgentMessage, turn.message_id).content == ""
 
-    assert "当前消息附有附件" in llm.calls[0][0].content
+    assert "附件正文暂不可用时，不要根据文件名推测正文" in llm.calls[0][0].content
     user = next(message for message in llm.calls[0] if isinstance(message, HumanMessage))
     payload = json.loads(user.text.split("当前附件：", 1)[1])
     expected = {"文件名": "笔记.md", "类型": "文本附件"}
     if offset < 0:
         expected["正文"] = content.decode("utf-8")
+    else:
+        expected["正文状态"] = "暂不可用"
     assert payload == expected
     config = {"configurable": {"thread_id": f"{data.user_id}:{data.session_id}"}}
     assert not any("小笔记" in message.text for message in (await graph.aget_state(config)).values["messages"])
