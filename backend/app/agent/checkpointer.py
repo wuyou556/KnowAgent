@@ -7,11 +7,11 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from psycopg.conninfo import make_conninfo
 
-from app.config import Settings
+from app.config.agent import CheckpointSettings
 
 
 @asynccontextmanager
-async def open_checkpointer(settings: Settings) -> AsyncGenerator[AsyncPostgresSaver, None]:
+async def open_checkpointer(settings: CheckpointSettings) -> AsyncGenerator[AsyncPostgresSaver, None]:
     # 不受进程环境默认值影响：只允许框架的安全类型，禁用 pickle 回退。
     serde = JsonPlusSerializer(allowed_msgpack_modules=None, pickle_fallback=False)
     async with AsyncExitStack() as stack:

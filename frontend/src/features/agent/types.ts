@@ -1,5 +1,5 @@
 export type AgentEvent =
-  | { type: 'agent_started'; data: Record<string, never> }
+  | { type: 'agent_started'; data: { message_id?: string } }
   | { type: 'message_delta'; data: { content: string } }
   | { type: 'tool_started'; data: { tool: string; call_id: string } }
   | { type: 'tool_completed'; data: { tool: string; call_id: string; ok: boolean } }
@@ -12,7 +12,8 @@ export interface AgentSessionListItem extends AgentSession { last_message_previe
 export interface AgentSessionListResponse { items: AgentSessionListItem[]; total: number; page: number; page_size: number }
 export interface MessageAttachment { filename: string; size: number }
 export interface MessageDraft { task_id: string; markdown: string; revision: number; status: 'awaiting_review' | 'importing' | 'completed' | 'failed' | 'cancelled'; error: string | null; confirmed_revision: number | null }
-export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null }
+export type MessageContentPart = { type: 'text'; text: string } | { type: 'image'; attachment_id: string }
+export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null }
 export interface HistoryResponse extends AgentSession { messages: HistoryMessage[]; has_more: boolean; next_cursor: string | null }
 export interface ToolState { id: string; name: string; status: 'running' | 'success' | 'failed' }
-export interface ChatMessage { role: 'user' | 'assistant'; content: string; message_id?: string; turn_id?: string; created_at?: string; attachment?: MessageAttachment | null; draft?: MessageDraft | null; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string }
+export interface ChatMessage { role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; uploadedImage?: boolean; message_id?: string; turn_id?: string; created_at?: string; attachment?: MessageAttachment | null; draft?: MessageDraft | null; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string; retryPdf?: File }

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
-from app.config import get_settings
+from app.config.agent import get_agent_settings
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission, ToolSpec
 from tests.integration.test_agent.agent_fakes import make_llm
@@ -45,7 +45,7 @@ def _call(call_id, name="echo", args=None):
 
 
 def _graph(monkeypatch, registry, limit, batches):
-    monkeypatch.setattr(get_settings(), "AGENT_MAX_TOOL_CALLS", limit)
+    monkeypatch.setattr(get_agent_settings(), "AGENT_MAX_TOOL_CALLS", limit)
     llm = make_llm([
         *[AIMessage(content="", tool_calls=batch) for batch in batches],
         AIMessage(content="根据已有信息作答"),
@@ -205,7 +205,7 @@ def test_rejections_do_not_leak_into_next_iteration(monkeypatch, registry_and_ca
 
 def test_budget_resets_for_next_user_turn(monkeypatch, registry_and_calls):
     registry, calls = registry_and_calls
-    monkeypatch.setattr(get_settings(), "AGENT_MAX_TOOL_CALLS", 1)
+    monkeypatch.setattr(get_agent_settings(), "AGENT_MAX_TOOL_CALLS", 1)
     llm = make_llm([
         AIMessage(content="", tool_calls=[_call("a")]), AIMessage(content="第一轮"),
         AIMessage(content="", tool_calls=[_call("b")]), AIMessage(content="第二轮"),

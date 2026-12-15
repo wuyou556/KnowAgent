@@ -44,3 +44,6 @@ backend/uploads/
 # Skill 版本快照与多用户上传文件由运行环境管理
 backend/skill_snapshots/
 backend/uploads_multi/
+
+# doc
+/docs/

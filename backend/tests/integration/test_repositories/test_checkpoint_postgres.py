@@ -20,7 +20,7 @@ import app.bootstrap.agent as agent_bootstrap
 from app.agent.checkpointer import open_checkpointer
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
-from app.config import Settings, get_settings
+from app.config.agent import CheckpointSettings, get_checkpoint_settings
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
 from tests.integration.test_agent.agent_fakes import make_llm
@@ -38,7 +38,7 @@ def _run(coro):
 
 @asynccontextmanager
 async def _isolated_database():
-    settings = get_settings()
+    settings = get_checkpoint_settings()
     uri = settings.AGENT_CHECKPOINT_DATABASE_URL
     conninfo = make_conninfo(uri, connect_timeout=settings.AGENT_CHECKPOINT_CONNECT_TIMEOUT)
     schema = "checkpoint_test_" + uuid4().hex
@@ -49,7 +49,7 @@ async def _isolated_database():
             query = dict(parse_qsl(parts.query))
             query["options"] = f"-csearch_path={schema}"
             isolated_uri = urlunsplit(parts._replace(query=urlencode(query)))
-            yield Settings(_env_file=None, AGENT_CHECKPOINT_DATABASE_URL=isolated_uri)
+            yield CheckpointSettings(_env_file=None, AGENT_CHECKPOINT_DATABASE_URL=isolated_uri)
         finally:
             assert schema.startswith("checkpoint_test_") and len(schema) == 48
             await admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
@@ -126,7 +126,7 @@ def test_tool_history_and_stream_events_survive_reconnect():
 
 def test_unavailable_database_fails_startup_clearly():
     async def run():
-        settings = Settings(_env_file=None,
+        settings = CheckpointSettings(_env_file=None,
             AGENT_CHECKPOINT_DATABASE_URL="postgresql://user:private-password@127.0.0.1:1/missing",
             AGENT_CHECKPOINT_CONNECT_TIMEOUT=1,
         )
@@ -141,7 +141,7 @@ def test_unavailable_database_fails_startup_clearly():
 def test_application_lifespan_reopens_persistent_graph(monkeypatch):
     async def run():
         async with _isolated_database() as settings:
-            monkeypatch.setattr(main, "settings", settings)
+            monkeypatch.setattr(main, "get_checkpoint_settings", lambda: settings)
             models = iter([
                 make_llm([AIMessage(content="first answer")]),
                 make_llm([AIMessage(content="second answer")]),

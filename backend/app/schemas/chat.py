@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -59,11 +59,22 @@ class MessageDraft(BaseModel):
     confirmed_revision: int | None = Field(default=None, ge=1)
 
 
+class MessageTextPart(BaseModel):
+    type: Literal["text"]
+    text: str
+
+
+class MessageImagePart(BaseModel):
+    type: Literal["image"]
+    attachment_id: UUID
+
+
 class HistoryMessage(BaseModel):
     message_id: UUID
     turn_id: UUID
     role: Literal["user", "assistant"]
     content: str
+    content_parts: list[Annotated[MessageTextPart | MessageImagePart, Field(discriminator="type")]] | None = None
     created_at: datetime
     attachment: MessageAttachment | None = None
     draft: MessageDraft | None = None

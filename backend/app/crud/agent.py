@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -16,13 +17,53 @@ def create_agent_session(db: Session, title: str | None, user_id: UUID) -> Agent
     return session
 
 
-def get_agent_session(db: Session, session_id: UUID, user_id: UUID) -> AgentSession | None:
-    return db.execute(
-        select(AgentSession).where(
-            AgentSession.id == session_id,
+def get_agent_session(
+    db: Session, session_id: UUID, user_id: UUID, *, include_deleting: bool = False,
+) -> AgentSession | None:
+    stmt = select(AgentSession).where(AgentSession.id == session_id, AgentSession.user_id == user_id)
+    if not include_deleting:
+        stmt = stmt.where(AgentSession.deleting.is_(False))
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def acquire_agent_session_lock(db: Session, session_id: UUID, *, shared: bool) -> bool:
+    """防止会话删除与附件写入、主图或导入恢复并发。"""
+    # 仅pgsql下有并发保护
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    # 将 128 bit 的 session_id 通过 BLAKE2b 哈希映射为 64 bit 整数作为 Advisory Lock 的 key。
+    # 不同 session_id 理论上可能发生哈希碰撞，导致不同会话竞争同一把锁。
+    digest = hashlib.blake2b(session_id.bytes, digest_size=8, person=b"agent-session").digest()
+    key = int.from_bytes(digest, "big", signed=True)
+    lock = func.pg_try_advisory_xact_lock_shared if shared else func.pg_try_advisory_xact_lock
+    return bool(db.scalar(select(lock(key))))
+
+
+def acquire_agent_stream_lock(db: Session, session_id: UUID) -> bool:
+    """同一会话内只运行一个主图轮次，避免重试和检查点写入交错。"""
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    digest = hashlib.blake2b(session_id.bytes, digest_size=8, person=b"agent-stream").digest()
+    key = int.from_bytes(digest, "big", signed=True)
+    return bool(db.scalar(select(func.pg_try_advisory_xact_lock(key))))
+
+
+def iter_agent_attachments(db: Session, user_id: UUID, session_id: UUID):
+    """按时间倒序查询用户在指定会话中的附件消息。"""
+    stmt = (
+        select(AgentMessage.id, AgentMessage.created_at, AgentMessage.attachments, AgentMessage.content)
+        .join(AgentSession, AgentSession.id == AgentMessage.session_id)
+        .where(
+            AgentMessage.session_id == session_id,
+            AgentMessage.role == "user",
             AgentSession.user_id == user_id,
+            AgentSession.deleting.is_(False),
+            AgentMessage.attachments != [],
         )
-    ).scalar_one_or_none()
+        .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
+        .execution_options(yield_per=50)
+    )
+    yield from db.execute(stmt)
 
 
 def list_agent_sessions_page(db: Session, page: int, page_size: int, user_id: UUID) -> tuple[list, int]:
@@ -128,12 +169,14 @@ def create_agent_message(
     role: str,
     content: str,
     attachments: list[dict] | None = None,
+    content_parts: list[dict] | None = None,
 ) -> AgentMessage:
     message = AgentMessage(
         session_id=session_id,
         turn_id=turn_id,
         role=role,
         content=content,
+        content_parts=content_parts,
         attachments=attachments or [],
     )
     db.add(message)

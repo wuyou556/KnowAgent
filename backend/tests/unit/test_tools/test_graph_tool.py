@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.agent.graph import build_graph
 from app.agent.service import stream_agent
-from app.config import get_settings
+from app.config.agent import get_agent_settings
 from app.tools.executor import ToolExecutor
 from app.tools.graph_tool import make_graph_tool
 from app.tools.registry import ToolRegistry
@@ -152,7 +152,7 @@ def test_invalid_args_skip_mapping_and_graph_but_spend_budget(monkeypatch):
     def forbidden_mapper(args):
         pytest.fail("参数校验失败时不应调用输入映射")
 
-    monkeypatch.setattr(get_settings(), "AGENT_MAX_TOOL_CALLS", 1)
+    monkeypatch.setattr(get_agent_settings(), "AGENT_MAX_TOOL_CALLS", 1)
     graph, llm = _main(_spec(trace, input_mapper=forbidden_mapper), [_call(args={}), _call("g2")])
     result, events = _run(graph)
     assert trace == []
@@ -228,7 +228,7 @@ def test_timeout_cancels_subgraph_and_returns_error_without_retry():
 ])
 def test_rejection_skips_subgraph_and_events(monkeypatch, permission, limit, reason):
     trace = []
-    monkeypatch.setattr(get_settings(), "AGENT_MAX_TOOL_CALLS", limit)
+    monkeypatch.setattr(get_agent_settings(), "AGENT_MAX_TOOL_CALLS", limit)
     graph, _ = _main(_spec(trace, permission=permission))
     result, events = _run(graph)
     assert trace == events == []

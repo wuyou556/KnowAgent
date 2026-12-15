@@ -10,13 +10,13 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config.base import get_database_settings
 from app.models.user_memory import UserMemory
 
 
 @pytest.fixture
 def isolated_pg():
-    root = create_engine(get_settings().DATABASE_URL)
+    root = create_engine(get_database_settings().DATABASE_URL)
     schema = 'test_user_memory_' + uuid4().hex
     with root.begin() as c:
         c.execute(text(f'CREATE SCHEMA "{schema}"'))

@@ -4,7 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from langchain_openai import ChatOpenAI
 from langchain.messages import SystemMessage, HumanMessage
-from app.config import get_settings
+from app.config.models import get_chat_model_settings
 from app.schemas.knowledge_parse import ParsedKnowledge
 
 
@@ -33,7 +33,7 @@ SYSTEM_PROMPT = '''将 Markdown 整理为 Category 和 KnowledgePoint 草稿，�
 
 class KnowledgeParser:
     def __init__(self):
-        settings = get_settings()
+        settings = get_chat_model_settings()
         self.llm = ChatOpenAI(model='deepseek-flash', base_url=settings.DEEPSEEK_BASE_URL,
                               api_key=settings.DEEPSEEK_API_KEY, temperature=0)
         self.structured_llm = self.llm.with_structured_output(ParsedKnowledge, method='json_mode')

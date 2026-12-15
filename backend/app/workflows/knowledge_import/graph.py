@@ -4,7 +4,6 @@ import hashlib
 import json
 import logging
 from asyncio import wait_for
-from pathlib import Path
 
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_core.exceptions import OutputParserException
@@ -15,15 +14,17 @@ from openai import APIError
 from sqlalchemy import select
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
-from app.config import get_settings
+from app.config.base import get_storage_settings
 from app.database import SessionLocal
 from app.exceptions import ConflictError
 from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.models.knowledge import Category
+from app.services.document_parsing.attachment import DocumentLimitError, attachment_source_type, upload_limit
+from app.services.document_parsing.markdown_text import remove_image_references
 from app.services.knowledge_import_service import KnowledgeImportService, parse_draft_markdown
 from app.services.knowledge_service import LocalFileStorage
 from app.workflows.knowledge_import.organize_markdown import PLAN_PROMPT, MarkdownSource
-from app.workflows.knowledge_import.schemas.common import ImportSourceStatus, KnowledgeImportInput
+from app.workflows.knowledge_import.schemas.common import ImportSourceStatus, ImportSourceType, KnowledgeImportInput
 from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
 from app.workflows.knowledge_import.state import KnowledgeImportState
 
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_knowledge_import_graph(
-    llm=None, registry=None, checkpointer: BaseCheckpointSaver | None = None, *, model_factory=None,
+    llm=None, registry=None, checkpointer: BaseCheckpointSaver | None = None, *, model_factory=None, document_parser=None,
 ):
     async def validate_source(state: KnowledgeImportState):
         request = KnowledgeImportInput.model_validate(state["input"])
@@ -49,10 +50,13 @@ def build_knowledge_import_graph(
             attachment = attachments[0]
         else:
             attachment = next((item for item in attachments if item.get("attachment_id") == str(request.source_attachment_id)), None)
-        if attachment is None or not all(attachment.get(key) for key in ("object_key", "filename", "size", "content_hash")):
+        if (attachment is None or attachment.get("purged")
+                or not all(attachment.get(key) for key in ("object_key", "filename", "size", "content_hash"))):
             return {"status": ImportSourceStatus.FAILED.value, "error": "附件消息不存在或附件不可用"}
-        if request.source_type.value != "markdown" or attachment.get("source_type") != "markdown" or Path(attachment["filename"]).suffix.lower() not in {".md", ".markdown"}:
-            return {"status": ImportSourceStatus.FAILED.value, "error": "当前仅支持 Markdown 附件"}
+        if attachment_source_type(attachment) != request.source_type:
+            return {"status": ImportSourceStatus.FAILED.value, "error": "当前仅支持 Markdown、PDF 或图片附件"}
+        if not isinstance(attachment["size"], int) or not 0 < attachment["size"] <= upload_limit():
+            return {"status": ImportSourceStatus.FAILED.value, "error": "附件超过当前上传大小限制"}
         return {
             "source_metadata": {
                 "filename": attachment["filename"],
@@ -69,13 +73,22 @@ def build_knowledge_import_graph(
         metadata = state.get("source_metadata")
         if metadata is None:
             return {"status": ImportSourceStatus.FAILED.value, "error": "附件信息缺失"}
-        if metadata["file_size"] >= ATTACHMENT_INLINE_LIMIT:
+        kind = ImportSourceType(metadata["content_type"])
+        if kind == ImportSourceType.MARKDOWN and metadata["file_size"] >= ATTACHMENT_INLINE_LIMIT:
             return {"status": ImportSourceStatus.FAILED.value, "error": "较大的文本附件暂不支持解析"}
-        content = await LocalFileStorage(get_settings().UPLOAD_DIR).read(metadata["object_key"])
+        content = await LocalFileStorage(get_storage_settings().UPLOAD_DIR).read(metadata["object_key"])
         if len(content) != metadata["file_size"] or hashlib.sha256(content).hexdigest() != metadata["content_hash"]:
             raise OSError("附件内容与记录不一致")
         try:
-            markdown = content.decode("utf-8-sig")
+            if document_parser is not None:
+                markdown = await document_parser.parse(kind, metadata["filename"], content)
+            elif kind == ImportSourceType.MARKDOWN:
+                markdown = content.decode("utf-8-sig")
+            else:
+                raise RuntimeError("未配置云端文档解析器")
+            markdown = remove_image_references(markdown)
+        except DocumentLimitError as exc:
+            return {"status": ImportSourceStatus.FAILED.value, "error": str(exc)}
         except UnicodeDecodeError:
             return {"status": ImportSourceStatus.FAILED.value, "error": "附件不是有效的 UTF-8 Markdown 文件"}
         if "\x00" in markdown:
@@ -120,14 +133,14 @@ def build_knowledge_import_graph(
                 # 方案和模型错误可能包含原文或分类名称，日志仅记录错误类型。
                 logger.warning("笔记整理方案不可用，生成待定草稿：task_id=%s error=%s", request.task_id, type(exc).__name__)
                 organized = source.fallback()
-        return {"parsed_content": {"markdown": organized}}
+        return {"parsed_content": {"markdown": organized}, "markdown_content": None}
 
     async def build_draft(state: KnowledgeImportState):
         markdown = (state.get("parsed_content") or {}).get("markdown")
         if not isinstance(markdown, str) or not markdown.strip():
             return {"status": ImportSourceStatus.FAILED.value, "error": "解析结果为空"}
         parse_draft_markdown(markdown)
-        return {"status": ImportSourceStatus.AWAITING_REVIEW.value, "revision": 1, "draft": {"markdown": markdown, "revision": 1, "status": ImportSourceStatus.AWAITING_REVIEW.value}}
+        return {"status": ImportSourceStatus.AWAITING_REVIEW.value, "revision": 1, "parsed_content": None, "draft": {"markdown": markdown, "revision": 1, "status": ImportSourceStatus.AWAITING_REVIEW.value}}
 
     async def save_draft(state: KnowledgeImportState):
         request = KnowledgeImportInput.model_validate(state["input"])

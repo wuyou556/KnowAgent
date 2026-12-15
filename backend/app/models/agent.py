@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     ForeignKey,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Text,
     TIMESTAMP,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -26,6 +28,7 @@ class AgentSession(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(200), nullable=True)
+    deleting = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         TIMESTAMP(timezone=True),
@@ -46,6 +49,8 @@ class AgentMessage(Base):
     role = Column(String(20), nullable=False)
     # 普通聊天文本；草稿正文单独保存，不应直接作为模型消息输入。
     content = Column(Text, nullable=False)
+    # 图文正文使用附件 ID 关联原图，文本列兼容历史消息及会话摘要。
+    content_parts = Column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
 
     # 附件路径只保存在服务端，响应中仅提供公开元数据。
     attachments = Column(JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list, server_default="[]")

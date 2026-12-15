@@ -1,5 +1,5 @@
 """由服务端构造的单次智能体运行上下文。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 
@@ -14,7 +14,12 @@ class AgentContext:
 
     # 当前消息附件由服务端绑定，工具不得从模型参数中接收路径。
     attachment_name: str | None = None
+    attachment_source_type: str | None = None
     attachment_object_key: str | None = None
     document_import_graph: object | None = None
     attachment_size: int | None = None
     attachment_text: str | None = None
+    attachment_image_url: str | None = field(default=None, repr=False)
+    attachment_pdf_id: str | None = field(default=None, repr=False)
+    history_pdf_files: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
+    history_image_urls: dict[str, str] = field(default_factory=dict, repr=False)

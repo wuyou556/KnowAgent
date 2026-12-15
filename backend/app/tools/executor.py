@@ -9,9 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from app.exceptions import ConflictError, KnowAgentError, NotFoundError
+from app.exceptions import ConflictError, ImageAttachmentError, KnowAgentError, NotFoundError, PdfAttachmentError
 from app.tools.registry import ToolRegistry
-from app.tools.schemas import ToolResult
+from app.services.chat_pdf import PdfProviderError
+from app.tools.schemas import ToolImage, ToolPdf, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +54,23 @@ class ToolExecutor:
                 result = await asyncio.wait_for(
                     self._run_executor(spec.executor, validated, context, spec.requires_context), timeout=spec.timeout
                 )
-                content = self._to_content(result)
+                image = result if isinstance(result, ToolImage) else None
+                pdf = result if isinstance(result, ToolPdf) else None
+                if pdf is not None:
+                    content = f"已选定 PDF：{pdf.filename}"
+                else:
+                    content = image.text if image is not None else self._to_content(result)
                 duration = int((time.perf_counter() - start) * 1000)
                 logger.info("工具执行成功：工具=%s，耗时毫秒=%d", name, duration)
-                return ToolResult(ok=True, content=content, duration_ms=duration)
+                return ToolResult(ok=True, content=content, duration_ms=duration, image_url=image.url if image else None, pdf=pdf)
             except asyncio.CancelledError:
                 raise
+            except (ImageAttachmentError, PdfAttachmentError) as exc:
+                return self._fail(start, name, exc.message, error_code=exc.code)
             except Exception as exc:
+                if isinstance(exc, PdfProviderError) or (name == "read_chat_pdf" and isinstance(exc, TimeoutError)):
+                    logger.warning("历史 PDF 处理失败：%s", type(exc).__name__)
+                    return self._fail(start, name, "PDF 暂时无法读取，请稍后重试", error_code=PdfAttachmentError.code)
                 retryable = self._is_retryable(exc, spec.retryable)
                 if retryable and attempt < self._max_retries:
                     logger.warning(
@@ -115,7 +126,7 @@ class ToolExecutor:
             return result.model_dump_json()
         return json.dumps(result, ensure_ascii=False, default=str)
 
-    def _fail(self, start: float, name: str, error: str) -> ToolResult:
+    def _fail(self, start: float, name: str, error: str, *, error_code: str | None = None) -> ToolResult:
         duration = int((time.perf_counter() - start) * 1000)
         logger.info("工具执行失败：工具=%s，耗时毫秒=%d", name, duration)
-        return ToolResult(ok=False, content="", duration_ms=duration, error=error)
+        return ToolResult(ok=False, content="", duration_ms=duration, error=error, error_code=error_code)

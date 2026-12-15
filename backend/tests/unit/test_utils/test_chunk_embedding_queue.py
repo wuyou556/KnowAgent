@@ -10,7 +10,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from app.config import get_settings
+from app.config.base import get_database_settings
 from app.crud.chunk_embedding import claim_next_batch, mark_failed, reset_stale
 from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 
@@ -18,7 +18,7 @@ from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 @pytest.fixture
 def isolated_database():
     """Exercise real PostgreSQL migrations without touching the application's schema."""
-    root_engine = create_engine(get_settings().DATABASE_URL)
+    root_engine = create_engine(get_database_settings().DATABASE_URL)
     schema = "test_chunk_" + uuid4().hex
     with root_engine.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))

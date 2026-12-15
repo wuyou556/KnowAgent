@@ -17,7 +17,7 @@ from app.crud.knowledge_point import (
     get_knowledge_point_list,
     search_knowledge_points,
 )
-from app.config import get_settings
+from app.config.base import get_storage_settings
 from app.schemas.knowledge_parse import ParsedKnowledge
 from app.utils.markdown import extract_content_titles, extract_markdown_sections
 from app.services.chunk_service import rebuild_knowledge_point_chunks
@@ -71,9 +71,18 @@ class LocalFileStorage:
     def save_sync(self, object_key: str, content: bytes) -> None:
         self._write(self._path(object_key), content)
 
-    async def read(self, object_key: str) -> bytes:
+    async def read(self, object_key: str, *, max_bytes: int | None = None) -> bytes:
         full_path = self._path(object_key)
-        return await asyncio.to_thread(full_path.read_bytes)
+        if max_bytes is None:
+            return await asyncio.to_thread(full_path.read_bytes)
+        if full_path != self.base_dir / object_key:
+            raise ValueError("图片路径无效")
+
+        def read_bounded() -> bytes:
+            with full_path.open("rb") as file:
+                return file.read(max_bytes)
+
+        return await asyncio.to_thread(read_bounded)
 
     async def delete(self, object_key: str) -> None:
         full_path = self._path(object_key)
@@ -84,6 +93,28 @@ class LocalFileStorage:
         full_path = self._path(object_key)
         if full_path.exists():
             full_path.unlink()
+
+    async def delete_directory_files(self, object_key: str) -> None:
+        """删除受控平面目录中的文件，并拒绝路径重定向。"""
+        path = self.base_dir / object_key
+        if self._path(object_key) != path or path == self.base_dir:
+            raise ValueError("附件目录路径无效")
+
+        def delete_files() -> None:
+            try:
+                entries = list(path.iterdir())
+            except FileNotFoundError:
+                return
+            if any(entry.is_dir() for entry in entries):
+                raise OSError("附件目录包含意外的子目录")
+            for entry in entries:
+                entry.unlink(missing_ok=True)
+            try:
+                path.rmdir()
+            except FileNotFoundError:
+                pass
+
+        await asyncio.to_thread(delete_files)
 
     async def exists(self, object_key: str) -> bool:
         return await asyncio.to_thread((self._path(object_key)).exists)
@@ -100,7 +131,7 @@ class KnowledgeService:
     def __init__(self, db: Session, user_id: UUID):
         self.db = db
         self.user_id = user_id
-        settings = get_settings()
+        settings = get_storage_settings()
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
     # ---------- 内部工具 ----------

@@ -2,17 +2,18 @@
 
 import logging
 from asyncio import CancelledError
-from pathlib import Path
 from uuid import UUID, uuid4
 
 from langgraph.types import Command
 from sqlalchemy import func, select
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
+from app.crud.agent import acquire_agent_session_lock, get_agent_session, iter_agent_attachments
 from app.database import SessionLocal
 from app.exceptions import ConflictError, KnowAgentError, NotFoundError
 from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.schemas.chat import DocumentImportTaskResponse, MessageDraft
+from app.services.document_parsing.attachment import attachment_source_type, upload_limit
 from app.workflows.knowledge_import.schemas.common import (
     ImportFeedback,
     ImportSourceStatus,
@@ -31,6 +32,10 @@ _REVIEW_STATUSES = (ImportSourceStatus.AWAITING_REVIEW, ImportSourceStatus.FAILE
 _UNAVAILABLE = "文档导入暂时不可用，请稍后重试"
 
 
+def _task_lock_key(task_id: UUID) -> int:
+    return int.from_bytes(task_id.bytes[:8], byteorder="big", signed=True)
+
+
 class DocumentImportApplicationService:
     """以当前用户和会话的身份启动或恢复单文档导入。"""
 
@@ -42,45 +47,65 @@ class DocumentImportApplicationService:
         self.session_id = session_id
 
     @staticmethod
-    def list_attachments(user_id: UUID, session_id: UUID, filename: str | None = None) -> dict:
-        """列出会话里的 Markdown 附件元数据，供模型选择导入来源。"""
+    def list_attachments(
+        user_id: UUID, session_id: UUID, filename: str | None = None,
+        *, source_type: ImportSourceType | None = None, page: int | None = None,
+    ) -> dict:
+        """列出会话附件供图片问答和文档导入共用。"""
         keyword = (filename or "").strip().casefold()
-        stmt = (
-            select(AgentMessage.id, AgentMessage.created_at, AgentMessage.attachments)
-            .join(AgentSession, AgentSession.id == AgentMessage.session_id)
-            .where(
-                AgentMessage.session_id == session_id,
-                AgentMessage.role == "user",
-                AgentSession.user_id == user_id,
-                AgentMessage.attachments != [],
-            )
-            .order_by(AgentMessage.created_at.desc(), AgentMessage.id.desc())
-            .execution_options(yield_per=50)
-        )
         items = []
+        all_candidates = source_type in (ImportSourceType.IMAGE, ImportSourceType.PDF) and page is None
+        page = page or 1
+        skipped = 0
         with SessionLocal() as db:
-            for message_id, created_at, attachments in db.execute(stmt):
+            for message_id, created_at, attachments, text in iter_agent_attachments(db, user_id, session_id):
                 if len(attachments) != 1:
                     continue
                 attachment = attachments[0]
                 name = attachment.get("filename", "")
-                if attachment.get("source_type") != "markdown" or Path(name).suffix.lower() not in {".md", ".markdown"}:
+                kind = attachment_source_type(attachment)
+                if kind is None or (source_type is not None and kind != source_type):
                     continue
                 if keyword and keyword not in name.casefold():
+                    continue
+                if skipped < (page - 1) * 20:
+                    skipped += 1
                     continue
                 size = attachment.get("size")
                 items.append({
                     "source_message_id": str(message_id),
                     "filename": name,
+                    "source_type": kind.value,
                     "size": size,
                     "created_at": created_at.isoformat(),
-                    "can_import": isinstance(size, int) and 0 < size < ATTACHMENT_INLINE_LIMIT,
+                    "message_preview": text[:160],
+                    "can_import": not attachment.get("purged") and isinstance(size, int) and 0 < size <= upload_limit()
+                    and (kind != ImportSourceType.MARKDOWN or size < ATTACHMENT_INLINE_LIMIT),
+                    "original_available": not attachment.get("purged") and bool(attachment.get("object_key")),
                 })
-                if len(items) == 21:
+                if not all_candidates and len(items) == 21:
                     break
-        return {"items": items[:20], "has_more": len(items) > 20}
+        if all_candidates:
+            return {"items": items, "has_more": False, "next_page": None}
+        has_more = len(items) > 20
+        return {"items": items[:20], "has_more": has_more, "next_page": page + 1 if has_more else None}
 
     async def start(self, source_message_id: UUID) -> dict:
+        # 任务初始化提交后，保护锁仍覆盖整个子图执行。
+        with SessionLocal() as guard:
+            try:
+                self._guard_session(guard)
+            except NotFoundError:
+                return self._unavailable_source(source_message_id, "附件消息不存在或附件不可用")
+            return await self._start(source_message_id)
+
+    def _guard_session(self, db) -> None:
+        if not acquire_agent_session_lock(db, self.session_id, shared=True):
+            raise ConflictError("会话正在删除，请稍后重试")
+        if get_agent_session(db, self.session_id, self.user_id) is None:
+            raise NotFoundError("Agent 会话不存在")
+
+    async def _start(self, source_message_id: UUID) -> dict:
         task_id = uuid4()
         try:
             with SessionLocal() as db:
@@ -97,25 +122,38 @@ class DocumentImportApplicationService:
                     .with_for_update(of=AgentMessage)
                 ).scalar_one_or_none()
                 attachments = message.attachments if message is not None else []
-                if len(attachments) != 1:
-                    return {
-                        "task_id": None, "source_message_id": source_message_id,
-                        "status": "failed", "draft": None, "error": "附件消息不存在或附件不可用",
-                    }
-                attachment_id = UUID(attachments[0]["attachment_id"])
-                existing_task = db.scalars(
+                # 当前仅支持单文件
+                if len(attachments) != 1 or attachments[0].get("purged"):
+                    return self._unavailable_source(source_message_id, "附件消息不存在或附件不可用")
+                attachment = attachments[0]
+                attachment_id = UUID(attachment["attachment_id"])
+                kind = attachment_source_type(attachment)
+                # 同一来源只允许一个进行中的任务，已结束任务保留原件供聊天。
+                latest_task = db.scalars(
                     select(DocumentImportTask)
                     .where(
                         DocumentImportTask.session_id == self.session_id,
                         DocumentImportTask.source_message_id == source_message_id,
                         DocumentImportTask.source_attachment_id == attachment_id,
-                        DocumentImportTask.status.in_(_ACTIVE_STATUSES),
                     )
                     .order_by(DocumentImportTask.created_at.desc(), DocumentImportTask.id.desc())
                     .limit(1)
                 ).first()
-                if existing_task is not None:
-                    return self._start_result(self._task_response(existing_task))
+                if latest_task is not None and (
+                    latest_task.status in _ACTIVE_STATUSES
+                    or (latest_task.status == ImportSourceStatus.FAILED and latest_task.draft_revision is not None)
+                ):
+                    return self._start_result(self._task_response(latest_task))
+                if latest_task is not None and latest_task.status == ImportSourceStatus.FAILED:
+                    if db.get_bind().dialect.name == "postgresql" and not db.scalar(
+                        select(func.pg_try_advisory_xact_lock(_task_lock_key(latest_task.id)))
+                    ):
+                        return self._unavailable_source(source_message_id, "导入任务正在处理，请稍后重试")
+                    db.refresh(latest_task)
+                    if latest_task.status in _ACTIVE_STATUSES:
+                        return self._start_result(self._task_response(latest_task))
+                if latest_task is not None and latest_task.status in (ImportSourceStatus.COMPLETED, ImportSourceStatus.CANCELLED):
+                    return self._unavailable_source(source_message_id, "该附件已有结束的导入任务，请重新上传以再次导入")
 
                 task = DocumentImportTask(
                     id=task_id,
@@ -125,10 +163,11 @@ class DocumentImportApplicationService:
                     status=ImportSourceStatus.PARSING.value,
                 )
                 db.add(task)
-                request = self._workflow_input(task)
+                request = self._workflow_input(task, kind)
                 db.commit()
 
             result = await self.graph.ainvoke({"input": request}, config=self._workflow_config(task_id))
+            # 以外部事务表作为业务数据标准,checkpointer只作为graph内部数据流转
             response = await self.get(task_id)
             if response.status == ImportSourceStatus.FAILED or (
                 response.status == ImportSourceStatus.AWAITING_REVIEW and result.get("__interrupt__")
@@ -152,20 +191,27 @@ class DocumentImportApplicationService:
         return await self._resume(task_id, ImportFeedback(action="edit", revision=revision, markdown=markdown))
 
     async def confirm(self, task_id: UUID, revision: int) -> DocumentImportTaskResponse:
-        return await self._resume(task_id, ImportFeedback(action="confirm", revision=revision))
+        response = await self._resume(task_id, ImportFeedback(action="confirm", revision=revision))
+        if response.status == ImportSourceStatus.COMPLETED:
+            await self._cleanup_terminal(task_id)
+        return response
 
     async def cancel(self, task_id: UUID) -> DocumentImportTaskResponse:
-        return await self._resume(task_id, ImportFeedback(action="cancel"))
+        response = await self._resume(task_id, ImportFeedback(action="cancel"))
+        if response.status in (ImportSourceStatus.COMPLETED, ImportSourceStatus.CANCELLED):
+            await self._cleanup_terminal(task_id)
+        return response
 
     async def retry(self, task_id: UUID) -> DocumentImportTaskResponse:
         return await self._resume(task_id, ImportFeedback(action="retry"))
 
     async def _resume(self, task_id: UUID, feedback: ImportFeedback) -> DocumentImportTaskResponse:
         with SessionLocal() as db:
+            self._guard_session(db)
             task = self._load_task(db, task_id)
             if db.get_bind().dialect.name == "postgresql":
                 # 同一检查点一次只允许一个操作跨进程恢复。锁随事务结束自动释放。
-                lock_key = int.from_bytes(task_id.bytes[:8], byteorder="big", signed=True)
+                lock_key = _task_lock_key(task_id)
                 if not db.scalar(select(func.pg_try_advisory_xact_lock(lock_key))):
                     raise ConflictError("导入任务正在处理，请稍后重试")
                 db.refresh(task)
@@ -177,10 +223,19 @@ class DocumentImportApplicationService:
             if feedback.action == "cancel" and task.status in (ImportSourceStatus.CANCELLED, ImportSourceStatus.COMPLETED):
                 return self._task_response(task)
 
-            # 在恢复检查点前拒绝无效操作。子图仍会在写库时校验状态和版本。
+            # 在恢复检查点前拒绝无效操作,避免workerflow开始流转后发现异常造成资源浪费。（DocumentImportTask + graph checkpoint双重状态管理）
             if feedback.action == "retry":
                 if task.status != ImportSourceStatus.FAILED or task.draft_revision is not None:
                     raise ConflictError("当前任务状态不允许重新解析")
+                attachment = self._task_attachment(db, task)
+                if attachment is None or attachment.get("purged"):
+                    raise ConflictError("原件已不可用于重试，请重新上传")
+                latest_id = db.scalar(select(DocumentImportTask.id).where(
+                    DocumentImportTask.source_message_id == task.source_message_id,
+                    DocumentImportTask.source_attachment_id == task.source_attachment_id,
+                ).order_by(DocumentImportTask.created_at.desc(), DocumentImportTask.id.desc()).limit(1))
+                if latest_id != task.id:
+                    raise ConflictError("此任务已有较新的导入记录，请操作较新的任务")
             elif feedback.action in ("edit", "confirm"):
                 action_label = "编辑" if feedback.action == "edit" else "确认"
                 # 兼容旧流程在单独提交「入库中」状态后中断的任务。
@@ -197,8 +252,10 @@ class DocumentImportApplicationService:
                 snapshot = await self.graph.aget_state(config)
                 if snapshot.next != ("review",) or not snapshot.interrupts:
                     # 迁移来的草稿或异常中断的任务，从数据库重建审核暂停点。
+                    attachment = self._task_attachment(db, task)
+                    kind = attachment_source_type(attachment) if attachment is not None else None
                     result = await self.graph.ainvoke(
-                        {"input": self._workflow_input(task), "resume_existing": True}, config=config,
+                        {"input": self._workflow_input(task, kind), "resume_existing": True}, config=config,
                     )
                     if not result.get("__interrupt__"):
                         raise RuntimeError("导入工作流无法恢复审核节点")
@@ -233,12 +290,31 @@ class DocumentImportApplicationService:
             raise NotFoundError("导入任务不存在")
         return task
 
-    def _workflow_input(self, task: DocumentImportTask) -> dict:
+    @staticmethod
+    def _task_attachment(db, task: DocumentImportTask) -> dict | None:
+        message = db.get(AgentMessage, task.source_message_id)
+        if message is None:
+            return None
+        return next((item for item in (message.attachments or [])
+                     if item.get("attachment_id") == str(task.source_attachment_id)), None)
+
+    @staticmethod
+    def _unavailable_source(message_id: UUID, error: str) -> dict:
+        return {"task_id": None, "source_message_id": message_id, "status": "failed", "draft": None, "error": error}
+
+    async def _cleanup_terminal(self, task_id: UUID) -> None:
+        try:
+            await self.graph.checkpointer.adelete_thread(self._workflow_config(task_id)["configurable"]["thread_id"])
+        except Exception as exc:
+            # 已提交的终态保持有效，会话删除时再次清理检查点。
+            logger.warning("清理导入检查点失败：任务=%s，异常类型=%s", task_id, type(exc).__name__)
+
+    def _workflow_input(self, task: DocumentImportTask, kind: ImportSourceType | None) -> dict:
         return KnowledgeImportInput(
             user_id=self.user_id,
             session_id=self.session_id,
             source_message_id=task.source_message_id,
-            source_type=ImportSourceType.MARKDOWN,
+            source_type=kind or ImportSourceType.MARKDOWN,
             source_attachment_id=task.source_attachment_id,
             task_id=task.id,
         ).model_dump(mode="json")

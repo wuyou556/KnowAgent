@@ -33,6 +33,22 @@ class ToolSpec:
     requires_context: bool = False
 
 
+@dataclass(frozen=True)
+class ToolImage:
+    """用于本轮模型输入的图片及可持久化的文字说明。"""
+
+    text: str
+    url: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class ToolPdf:
+    """用于本轮模型请求的 PDF 标识。"""
+
+    filename: str
+    file_id: str = field(repr=False)
+
+
 @dataclass
 class ToolResult:
     """工具执行结果。ok=False 时 error 必填，content 可为空串。"""
@@ -41,3 +57,6 @@ class ToolResult:
     content: str
     duration_ms: int
     error: str | None = None
+    error_code: str | None = None
+    image_url: str | None = field(default=None, repr=False)
+    pdf: ToolPdf | None = field(default=None, repr=False)

@@ -8,16 +8,21 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, text
 
-from app.config import get_settings
+from app.config.base import get_database_settings
 
 
 def test_migrate_legacy_attachments_and_drafts():
-    engine = create_engine(get_settings().DATABASE_URL)
+    engine = create_engine(get_database_settings().DATABASE_URL)
     schema = "test_document_import_" + uuid4().hex
     path = Path(__file__).resolve().parents[3] / "alembic" / "versions" / "20261205_1200_document_import_tasks.py"
     spec = importlib.util.spec_from_file_location("document_import_migration", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
+    image_spec = importlib.util.spec_from_file_location(
+        "chat_image_migration", path.with_name("20261213_1200_chat_image_content.py"),
+    )
+    image_migration = importlib.util.module_from_spec(image_spec)
+    image_spec.loader.exec_module(image_migration)
     try:
         with engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
@@ -60,6 +65,10 @@ def test_migrate_legacy_attachments_and_drafts():
             assert tasks[0]["display_message_id"] == display
             assert tasks[0]["draft_markdown"] == "# 分类" and tasks[0]["draft_revision"] == 2
             assert connection.execute(text("SELECT count(*) FROM agent_messages")).scalar_one() == 3
+            with Operations.context(MigrationContext.configure(connection)):
+                image_migration.upgrade()
+            assert connection.execute(text("SELECT COUNT(*) FROM agent_messages WHERE content_parts IS NULL")).scalar_one() == 3
+            assert connection.execute(text("SELECT deleting FROM agent_sessions")).scalar_one() is False
     finally:
         with engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))

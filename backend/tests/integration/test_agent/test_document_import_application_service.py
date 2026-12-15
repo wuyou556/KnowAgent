@@ -8,7 +8,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.types import Command
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -41,7 +41,7 @@ def setup_import(monkeypatch, tmp_path):
     (tmp_path / "notes.md").write_bytes(raw)
     monkeypatch.setattr(graph_module, "SessionLocal", sessions)
     monkeypatch.setattr(service_module, "SessionLocal", sessions)
-    monkeypatch.setattr(graph_module, "get_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(tmp_path)))
+    monkeypatch.setattr(graph_module, "get_storage_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(tmp_path)))
     serde = JsonPlusSerializer(allowed_msgpack_modules=None, pickle_fallback=False)
     saver = InMemorySaver(serde=serde)
     graph = build_knowledge_import_graph(checkpointer=saver)
@@ -211,9 +211,25 @@ async def test_confirm_and_cancel_resume_workflow(setup_import, monkeypatch):
     assert repeated.draft.status == "completed"
     assert len(writes) == 1
 
-    second = await service(data).start(data.message_id)
+    assert data.path.exists()
+    with data.sessions() as db:
+        previous = db.get(AgentMessage, data.message_id)
+        assert not previous.attachments[0].get("purged")
+        new_id = uuid4()
+        new_raw = b"# Another\n\n## Point"
+        new_path = data.path.with_name("new.md")
+        new_path.write_bytes(new_raw)
+        db.add(AgentMessage(id=new_id, session_id=data.session_id, turn_id=uuid4(), role="user", content="重新上传",
+                            attachments=[previous.attachments[0] | {"attachment_id": str(uuid4()), "purged": False,
+                                "filename": new_path.name, "object_key": new_path.name, "size": len(new_raw),
+                                "content_hash": hashlib.sha256(new_raw).hexdigest()}]))
+        db.commit()
+    config = service(data)._workflow_config(result["task_id"])
+    assert not (await data.graph.aget_state(config)).values
+    assert (await service(data).start(data.message_id))["task_id"] is None
+    second = await service(data).start(new_id)
     cancelled = await service(data).cancel(second["task_id"])
-    assert cancelled.status == "cancelled"
+    assert cancelled.status == "cancelled" and new_path.exists()
     assert (await service(data).cancel(second["task_id"])).status == "cancelled"
 
 
@@ -426,7 +442,7 @@ async def test_current_attachment_is_sent_to_model_by_size(setup_import, monkeyp
     from tests.integration.test_agent.agent_fakes import make_llm
 
     data = setup_import
-    monkeypatch.setattr(knowledge_service, "get_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(tmp_path)))
+    monkeypatch.setattr(knowledge_service, "get_storage_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(tmp_path)))
     prefix = "# 小笔记\n".encode("utf-8")
     content = prefix + b"x" * (ATTACHMENT_INLINE_LIMIT + offset - len(prefix))
     saver = InMemorySaver()
@@ -492,7 +508,7 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
 
     from app.agent.graph import build_graph
     from app.api.v1.auth import get_current_user
-    from app.config import get_settings
+    from app.config.base import get_database_settings
     from app.main import allowed_origins, app
     from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
     from app.services import knowledge_service
@@ -501,11 +517,11 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
     from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
     from tests.integration.test_agent.agent_fakes import make_llm
 
-    engine = create_engine(get_settings().DATABASE_URL)
+    engine = create_engine(get_database_settings().DATABASE_URL)
     schema = "test_note_organizer_" + uuid4().hex
     with engine.begin() as db:
         db.execute(text(f'CREATE SCHEMA "{schema}"'))
-    test_engine = create_engine(get_settings().DATABASE_URL, connect_args={"options": f"-c search_path={schema},public"})
+    test_engine = create_engine(get_database_settings().DATABASE_URL, connect_args={"options": f"-c search_path={schema},public"})
     try:
         Base.metadata.create_all(test_engine, tables=[
             User.__table__, AgentSession.__table__, AgentMessage.__table__, DocumentImportTask.__table__,
@@ -527,8 +543,8 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
 
         monkeypatch.setattr(graph_module, "SessionLocal", sessions)
         monkeypatch.setattr(service_module, "SessionLocal", sessions)
-        monkeypatch.setattr(graph_module, "get_settings", settings)
-        monkeypatch.setattr(knowledge_service, "get_settings", settings)
+        monkeypatch.setattr(graph_module, "get_storage_settings", settings)
+        monkeypatch.setattr(knowledge_service, "get_storage_settings", settings)
         raw = "# 协程\n\n    async_code()\n\n````md\n```\n# 围栏里的标题\n```\n````\n\n2）索引原理\n\n索引正文\n\n## 运维片段\n\n运维正文\n"
         organize = AsyncMock(return_value={"points": [
             {"start_line": 1, "category": "existing", "category_id": str(category_id)},
@@ -661,3 +677,54 @@ async def test_workflow_rejects_a_large_attachment_before_reading_or_calling_mod
     assert result["error"] == "较大的文本附件暂不支持解析"
     read.assert_not_awaited()
     create_model.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename, raw, kind", [
+    ("课件.pdf", b"%PDF-1.7", "pdf"), ("手写笔记.png", bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010800000000"
+                                  "3a7e9b550000000a49444154789c636000000002000148afa4710000000049454e44ae426082"), "image"),
+])
+async def test_binary_attachment_reaches_parser_and_review(setup_import, monkeypatch, filename, raw, kind):
+    from unittest.mock import AsyncMock
+    from app.services import knowledge_service
+    from app.workflows.knowledge_import.schemas.common import ImportSourceType
+
+    data = setup_import
+    monkeypatch.setattr(knowledge_service, "get_storage_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(data.path.parent)))
+    parse = AsyncMock(return_value="# 分类\n\n## 知识点\n\n说明 ![图注](https://example.invalid/asset.png)")
+    data.graph = build_knowledge_import_graph(checkpointer=data.graph.checkpointer, document_parser=SimpleNamespace(parse=parse))
+    with data.sessions() as db:
+        conversation = ConversationService(db, data.user_id)
+        attachment = await conversation.stage_attachment(data.session_id, filename, raw)
+        assert attachment.model_text is None
+        turn = conversation.prepare_turn(data.session_id, uuid4(), "请解析", attachment)
+    listing = service(data).list_attachments(data.user_id, data.session_id, filename)
+    assert listing["items"][0]["can_import"] is True
+    result = await service(data).start(turn.message_id)
+    parse.assert_awaited_once_with(ImportSourceType(kind), filename, raw)
+    assert result["status"] == "awaiting_review"
+    assert "图注" in result["draft"]["markdown"] and "asset.png" not in result["draft"]["markdown"]
+    assert (data.path.parent / attachment.object_key).exists()
+    await service(data).cancel(result["task_id"])
+    assert (data.path.parent / attachment.object_key).exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_original_remains_retryable_while_session_exists(setup_import):
+    from datetime import datetime, timedelta, timezone
+
+    data = setup_import
+    original = data.path.read_bytes()
+    data.path.write_bytes(b"corrupted")
+    with pytest.raises(RuntimeError):
+        await service(data).start(data.message_id)
+    with data.sessions() as db:
+        task = db.scalar(select(DocumentImportTask).where(DocumentImportTask.source_message_id == data.message_id))
+        task_id = task.id
+        assert data.path.exists()
+        task.updated_at = datetime.now(timezone.utc) - timedelta(days=8)
+        db.commit()
+    data.path.write_bytes(original)
+    result = await service(data).retry(task_id)
+    assert result.status == "awaiting_review"
+    assert data.path.exists()

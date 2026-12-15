@@ -42,6 +42,13 @@ function isHistoryMessage(value: unknown): boolean {
   const item = value as Record<string, unknown>
   if (typeof item.message_id !== 'string' || typeof item.turn_id !== 'string' || (item.role !== 'user' && item.role !== 'assistant') || typeof item.content !== 'string' || typeof item.created_at !== 'string') return false
   if (!(item.attachment === undefined || item.attachment === null || (typeof item.attachment === 'object' && item.attachment !== null && typeof (item.attachment as Record<string, unknown>).filename === 'string' && typeof (item.attachment as Record<string, unknown>).size === 'number'))) return false
+  if (item.content_parts !== undefined && item.content_parts !== null) {
+    if (!Array.isArray(item.content_parts) || !item.content_parts.every((part: unknown) => {
+      if (!part || typeof part !== 'object' || !('type' in part)) return false
+      if (part.type === 'text') return 'text' in part && typeof part.text === 'string'
+      return part.type === 'image' && 'attachment_id' in part && typeof part.attachment_id === 'string'
+    })) return false
+  }
   if (item.draft !== undefined && item.draft !== null) {
     if (typeof item.draft !== 'object' || item.draft === null) return false
     const draft = item.draft as Record<string, unknown>
@@ -72,6 +79,15 @@ export async function createAgentSession(title?: string, signal?: AbortSignal): 
   const data: unknown = await response.json()
   if (!isSession(data)) throw new Error('会话创建响应格式无效。')
   return data
+}
+
+export function agentMessageImageUrl(sessionId: string, messageId: string): string {
+  return `${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/image`
+}
+
+export async function deleteAgentSession(sessionId: string, signal?: AbortSignal): Promise<void> {
+  const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', signal })
+  await checkResponse(response)
 }
 
 export async function confirmAgentDraft(sessionId: string, messageId: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string; error: string | null; confirmed_revision: number | null }> {
@@ -131,7 +147,7 @@ function parseFrame(frame: string): AgentEvent | null {
   const data: unknown = JSON.parse(lines.join('\n'))
   if (!data || typeof data !== 'object') throw new Error('收到无效的聊天事件。')
   const d = data as Record<string, unknown>
-  const valid = type === 'agent_started' || (type === 'message_delta' && typeof d.content === 'string') || (type === 'draft_ready' && (d.task_id === undefined || typeof d.task_id === 'string') && (d.message_id === undefined || typeof d.message_id === 'string') && (d.revision === undefined || Number.isInteger(d.revision)) && (d.status === undefined || typeof d.status === 'string') && (d.draft_markdown === undefined || typeof d.draft_markdown === 'string')) || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
+  const valid = (type === 'agent_started' && (d.message_id === undefined || typeof d.message_id === 'string')) || (type === 'message_delta' && typeof d.content === 'string') || (type === 'draft_ready' && (d.task_id === undefined || typeof d.task_id === 'string') && (d.message_id === undefined || typeof d.message_id === 'string') && (d.revision === undefined || Number.isInteger(d.revision)) && (d.status === undefined || typeof d.status === 'string') && (d.draft_markdown === undefined || typeof d.draft_markdown === 'string')) || (type === 'agent_completed' && typeof d.final_response === 'string') || (type === 'agent_error' && typeof d.code === 'string' && typeof d.message === 'string') || (type === 'tool_started' && typeof d.tool === 'string' && typeof d.call_id === 'string') || (type === 'tool_completed' && typeof d.tool === 'string' && typeof d.call_id === 'string' && typeof d.ok === 'boolean')
   if (!valid) throw new Error('收到无效的聊天事件。')
   return { type, data } as AgentEvent
 }

@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config.base import get_app_settings, get_auth_settings
 from app.core.auth import hash_password, hash_session_token, new_session_token, verify_password
 from app.database import SessionLocal, get_db
 from app.models.auth import AuthRateLimit, LoginSession, User
@@ -117,7 +117,7 @@ def _issue_session(db: Session, request: Request, response: Response, user: User
                         expires_at=datetime.now(timezone.utc) + timedelta(days=7)))
     db.commit()
     response.set_cookie(COOKIE_NAME, token, max_age=7 * 86400, httponly=True,
-                        secure=get_settings().AUTH_COOKIE_SECURE or not get_settings().DEBUG,
+                        secure=get_auth_settings().AUTH_COOKIE_SECURE or not get_app_settings().DEBUG,
                         samesite="lax", path="/")
     return UserResponse(id=user.id, username=user.username)
 
@@ -155,5 +155,5 @@ def me(user: User = Depends(get_current_user)):
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     _revoke_current(db, request)
     db.commit()
-    response.delete_cookie(COOKIE_NAME, path="/", secure=get_settings().AUTH_COOKIE_SECURE or not get_settings().DEBUG,
+    response.delete_cookie(COOKIE_NAME, path="/", secure=get_auth_settings().AUTH_COOKIE_SECURE or not get_app_settings().DEBUG,
                            httponly=True, samesite="lax")

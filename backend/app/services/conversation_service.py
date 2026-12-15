@@ -1,6 +1,8 @@
-import hashlib
 import logging
+from asyncio import CancelledError, to_thread
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import AsyncIterator
 from uuid import UUID, uuid4
 
@@ -11,6 +13,8 @@ from sqlalchemy.orm import Session
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
 from app.agent.service import stream_agent
 from app.crud.agent import (
+    acquire_agent_session_lock,
+    acquire_agent_stream_lock,
     create_agent_message,
     create_agent_session,
     get_agent_session,
@@ -30,7 +34,17 @@ from app.schemas.chat import (
     MessageDraft,
     SessionResponse,
 )
+from app.services.chat_image import (
+    image_content_parts,
+    image_data_url,
+    read_session_image,
+    session_attachment_prefix,
+    validate_chat_image,
+)
+from app.services.chat_pdf import ChatPdfFiles, PURPOSE, ensure_session_pdf, valid_file_id, validate_chat_pdf
+from app.services.document_parsing.attachment import attachment_source_type, source_type_for_filename, validate_attachment
 from app.services.knowledge_service import KnowledgeService
+from app.workflows.knowledge_import.schemas.common import ImportSourceType
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +60,9 @@ class AttachmentData:
     message_id: UUID | None = None
     attachment_id: UUID = field(default_factory=uuid4)
     model_text: str | None = field(default=None, repr=False)
+    source_type: ImportSourceType = ImportSourceType.MARKDOWN
+    model_image_url: str | None = field(default=None, repr=False)
+    model_pdf_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -56,6 +73,7 @@ class PreparedTurn:
     attachment: AttachmentData | None = None
     replay_response: str | None = None
     message_id: UUID | None = None
+    retry_pdf: bool = False
 
 
 class ConversationService:
@@ -95,14 +113,68 @@ class ConversationService:
             page_size=page_size,
         )
 
+    async def delete_session(self, session_id: UUID, checkpointer) -> None:
+        session = get_agent_session(self.db, session_id, self.user_id, include_deleting=True)
+        if session is None:
+            raise NotFoundError("Agent 会话不存在")
+        try:
+            if not acquire_agent_session_lock(self.db, session_id, shared=False):
+                raise ConflictError("会话正在处理消息或导入任务，请稍后删除")
+            session = get_agent_session(self.db, session_id, self.user_id, include_deleting=True)
+            if session is None:
+                raise NotFoundError("Agent 会话不存在")
+            if not session.deleting:
+                # 先保存删除状态。外部资源清理中断后，可以再次调用删除接口继续。
+                session.deleting = True
+                self.db.commit()
+                if not acquire_agent_session_lock(self.db, session_id, shared=False):
+                    raise ConflictError("会话正在删除，请稍后重试")
+                session = get_agent_session(self.db, session_id, self.user_id, include_deleting=True)
+                if session is None:
+                    return
+            task_ids = self.db.scalars(select(DocumentImportTask.id).where(
+                DocumentImportTask.session_id == session_id,
+            )).all()
+            attachments = self.db.scalars(select(AgentMessage.attachments).where(
+                AgentMessage.session_id == session_id, AgentMessage.role == "user",
+            )).yield_per(50)
+            file_ids = {
+                item["provider_file_id"] for items in attachments for item in items
+                if attachment_source_type(item) == ImportSourceType.PDF and valid_file_id(item.get("provider_file_id"))
+            }
+            if file_ids:
+                files = ChatPdfFiles()
+                for file_id in sorted(file_ids):
+                    await files.delete(file_id)
+            await checkpointer.adelete_thread(f"{self.user_id}:{session_id}")
+            for task_id in task_ids:
+                await checkpointer.adelete_thread(f"knowledge-import:{task_id}")
+            await self.knowledge.storage.delete_directory_files(session_attachment_prefix(self.user_id, session_id))
+            self.db.delete(session)
+            self.db.commit()
+        except (Exception, CancelledError):
+            self.db.rollback()
+            raise
+
+    async def get_image(self, session_id: UUID, message_id: UUID) -> tuple[str, bytes]:
+        _, mime, content = await read_session_image(
+            self.db, self.knowledge.storage, self.user_id, session_id, message_id,
+        )
+        return mime, content
+
     async def stage_attachment(self, session_id: UUID, filename: str, content: bytes) -> AttachmentData:
         """校验并保存附件；数据库消息成功创建后才成为正式消息附件。"""
         self._assert_session(session_id)
-        self.knowledge._validate_filename(filename)
-        self.knowledge._validate_size(content)
-        markdown = self.knowledge._validate_encoding(content)
+        if not acquire_agent_session_lock(self.db, session_id, shared=True):
+            raise ConflictError("会话正在删除，请稍后重试")
+        self._assert_session(session_id)
+        image_url = None
+        if source_type_for_filename(filename) == ImportSourceType.IMAGE:
+            image_url = image_data_url(validate_chat_image(filename, content), content)
+        source_type, markdown = validate_attachment(filename, content)
         content_hash = self.knowledge._calculate_hash(content)
-        key = f"users/{self.user_id}/agent-messages/{session_id}/{uuid4()}.md"
+        suffix = Path(filename).suffix.lower()
+        key = f"{session_attachment_prefix(self.user_id, session_id)}/{uuid4()}{suffix}"
         await self.knowledge.storage.save(key, content)
         return AttachmentData(
             filename=filename,
@@ -110,11 +182,62 @@ class ConversationService:
             object_key=key,
             content_hash=content_hash,
             model_text=markdown if len(content) < ATTACHMENT_INLINE_LIMIT else None,
+            source_type=source_type,
+            model_image_url=image_url,
         )
 
     async def discard_attachment(self, attachment: AttachmentData | None) -> None:
         if attachment is not None:
             await self.knowledge.storage.delete(attachment.object_key)
+
+    async def prepare_pdf_turn(
+        self, session_id: UUID, turn_id: UUID, text: str, filename: str, content: bytes,
+    ) -> PreparedTurn:
+        """在保存消息和进入主图前校验 PDF 并获取远端引用。"""
+        self._assert_session(session_id)
+        await to_thread(validate_chat_pdf, content)
+        if not acquire_agent_session_lock(self.db, session_id, shared=True):
+            raise ConflictError("会话正在删除，请稍后重试")
+        if not acquire_agent_stream_lock(self.db, session_id):
+            raise ConflictError("会话正在处理消息，请稍后重试")
+        self._assert_session(session_id)
+        files = ChatPdfFiles()
+        existing = get_turn_messages(self.db, session_id, turn_id)
+        user_message = next((item for item in existing if item.role == "user"), None)
+        if user_message is not None:
+            fingerprint = (filename, len(content), self.knowledge._calculate_hash(content))
+            if user_message.content != text or self._attachment_fingerprint(user_message) != fingerprint:
+                raise ConflictError("turn_id 已用于其他消息，不能复用")
+            assistant = next((item for item in existing if item.role == "assistant"), None)
+            if assistant is not None:
+                return PreparedTurn(session_id, turn_id, text, replay_response=assistant.content, message_id=user_message.id)
+            attachment = self._attachment_from_message(user_message)
+            message_id = user_message.id
+            _, file_id = await ensure_session_pdf(self.db, self.knowledge.storage, files, self.user_id, session_id, message_id)
+            return PreparedTurn(
+                session_id, turn_id, text, replace(attachment, model_pdf_id=file_id), message_id=message_id, retry_pdf=True,
+            )
+
+        attachment = await self.stage_attachment(session_id, filename, content)
+        file_id = None
+        try:
+            file_id = await files.upload(content)
+            prepared = self.prepare_turn(session_id, turn_id, text, replace(attachment, model_pdf_id=file_id))
+            if prepared.replay_response is None:
+                return prepared
+        except (Exception, CancelledError):
+            await self._discard_pdf_upload(attachment, files, file_id)
+            raise
+        await self._discard_pdf_upload(attachment, files, file_id)
+        return prepared
+
+    async def _discard_pdf_upload(self, attachment: AttachmentData, files: ChatPdfFiles, file_id: str | None) -> None:
+        try:
+            await self.discard_attachment(attachment)
+        except OSError:
+            logger.exception("未绑定的本地 PDF 清理失败")
+        if file_id is not None:
+            await files.discard(file_id)
 
     def prepare_turn(
         self,
@@ -123,6 +246,8 @@ class ConversationService:
         content: str,
         attachment: AttachmentData | None = None,
     ) -> PreparedTurn:
+        if not acquire_agent_session_lock(self.db, session_id, shared=True):
+            raise ConflictError("会话正在删除，请稍后重试")
         session = get_agent_session(self.db, session_id, self.user_id)
         if session is None:
             raise NotFoundError("Agent 会话不存在")
@@ -132,6 +257,8 @@ class ConversationService:
         assistant_message = next((item for item in existing if item.role == "assistant"), None)
         if user_message is not None and attachment is None:
             attachment = self._attachment_from_message(user_message)
+            if attachment and attachment.source_type == ImportSourceType.PDF and assistant_message is None:
+                raise ConflictError("重试这轮对话时，请附带原 PDF")
 
         if user_message is not None and (
             user_message.content != content
@@ -150,12 +277,19 @@ class ConversationService:
                 turn_id=turn_id,
                 role="user",
                 content=content,
+                content_parts=(
+                    image_content_parts(content, attachment.attachment_id)
+                    if attachment and attachment.source_type == ImportSourceType.IMAGE else None
+                ),
                 attachments=[{
                     "attachment_id": str(attachment.attachment_id), "filename": attachment.filename,
-                    "source_type": "markdown", "size": attachment.size,
+                    "source_type": attachment.source_type.value, "size": attachment.size,
                     "object_key": attachment.object_key, "content_hash": attachment.content_hash,
+                    **({"provider_file_id": attachment.model_pdf_id, "provider_purpose": PURPOSE}
+                       if attachment.model_pdf_id else {}),
                 }] if attachment else [],
             )
+            message_id = user_message.id
             touch_agent_session(self.db, session)
             self.db.commit()
         except IntegrityError:
@@ -181,12 +315,32 @@ class ConversationService:
             raise
 
         if attachment is not None:
-            attachment = replace(attachment, message_id=user_message.id)
-        return PreparedTurn(session_id, turn_id, content, attachment, None, getattr(user_message, "id", None))
+            attachment = replace(attachment, message_id=message_id)
+        return PreparedTurn(session_id, turn_id, content, attachment, None, message_id)
 
     async def stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
+        # 与保存回答共用事务，保护图执行期间的原件和检查点。
+        if not acquire_agent_session_lock(self.db, prepared.session_id, shared=True) or not get_agent_session(
+            self.db, prepared.session_id, self.user_id,
+        ):
+            yield {"type": "agent_error", "code": "AGENT_SESSION_CONFLICT", "message": "会话已删除或正在删除"}
+            return
+        if not acquire_agent_stream_lock(self.db, prepared.session_id):
+            yield {"type": "agent_error", "code": "AGENT_SESSION_BUSY", "message": "会话正在处理消息，请稍后重试"}
+            return
+        if prepared.retry_pdf:
+            # 重试等待流锁的间隙内，原请求可能已经保存回答。
+            messages = get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
+            assistant = next((item for item in messages if item.role == "assistant"), None)
+            if assistant is not None:
+                prepared = replace(prepared, replay_response=assistant.content)
+        async with aclosing(self._stream_turn(graph, prepared)) as events:
+            async for event in events:
+                yield event
+
+    async def _stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
         if prepared.replay_response is not None:
-            yield {"type": "agent_started"}
+            yield {"type": "agent_started", "message_id": str(prepared.message_id) if prepared.message_id else None}
             yield {"type": "agent_completed", "final_response": prepared.replay_response}
             return
 
@@ -199,70 +353,74 @@ class ConversationService:
                 prepared.message,
                 self.user_id,
                 attachment=prepared.attachment,
+                **({"retry_pdf": True} if prepared.retry_pdf else {}),
             )
         draft_data: dict | None = None
-        async for event in events:
-            if event.get("type") == "draft_ready":
-                draft_data = event
-                continue
-            if event.get("type") != "agent_completed":
-                yield event
-                continue
+        async with aclosing(events) as stream:
+            async for event in stream:
+                if event.get("type") == "agent_started" and prepared.message_id:
+                    event = event | {"message_id": str(prepared.message_id)}
+                if event.get("type") == "draft_ready":
+                    draft_data = event
+                    continue
+                if event.get("type") != "agent_completed":
+                    yield event
+                    continue
 
-            try:
-                assistant_message = create_agent_message(
-                    self.db,
-                    session_id=prepared.session_id,
-                    turn_id=prepared.turn_id,
-                    role="assistant",
-                    content=str(event.get("final_response", "")),
-                )
-                if draft_data is not None:
-                    task = self.db.execute(
-                        select(DocumentImportTask)
-                        .join(AgentSession, AgentSession.id == DocumentImportTask.session_id)
-                        .where(
-                            DocumentImportTask.id == UUID(draft_data["task_id"]),
-                            DocumentImportTask.session_id == prepared.session_id,
-                            DocumentImportTask.source_message_id == UUID(draft_data["source_message_id"]),
-                            AgentSession.user_id == self.user_id,
-                        )
-                        .with_for_update(of=DocumentImportTask)
-                    ).scalar_one_or_none()
-                    if task is None:
-                        raise ValueError("导入任务不存在")
-                    task.display_message_id = assistant_message.id
-                session = get_agent_session(self.db, prepared.session_id, self.user_id)
-                if session is not None:
-                    touch_agent_session(self.db, session)
-                self.db.commit()
-            except Exception:
-                self.db.rollback()
-                logger.exception(
-                    "保存 Agent 回答失败：session_id=%s turn_id=%s",
-                    prepared.session_id,
-                    prepared.turn_id,
-                )
-                yield {
-                    "type": "agent_error",
-                    "code": "MESSAGE_PERSISTENCE_ERROR",
-                    "message": "回答保存失败，请稍后重试",
-                }
-                return
-
-            if draft_data is not None:
-                saved = get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
-                assistant = next((item for item in saved if item.role == "assistant"), None)
-                if assistant is not None:
+                try:
+                    assistant_message = create_agent_message(
+                        self.db,
+                        session_id=prepared.session_id,
+                        turn_id=prepared.turn_id,
+                        role="assistant",
+                        content=str(event.get("final_response", "")),
+                    )
+                    if draft_data is not None:
+                        task = self.db.execute(
+                            select(DocumentImportTask)
+                            .join(AgentSession, AgentSession.id == DocumentImportTask.session_id)
+                            .where(
+                                DocumentImportTask.id == UUID(draft_data["task_id"]),
+                                DocumentImportTask.session_id == prepared.session_id,
+                                DocumentImportTask.source_message_id == UUID(draft_data["source_message_id"]),
+                                AgentSession.user_id == self.user_id,
+                            )
+                            .with_for_update(of=DocumentImportTask)
+                        ).scalar_one_or_none()
+                        if task is None:
+                            raise ValueError("导入任务不存在")
+                        task.display_message_id = assistant_message.id
+                    session = get_agent_session(self.db, prepared.session_id, self.user_id)
+                    if session is not None:
+                        touch_agent_session(self.db, session)
+                    self.db.commit()
+                except Exception:
+                    self.db.rollback()
+                    logger.exception(
+                        "保存 Agent 回答失败：session_id=%s turn_id=%s",
+                        prepared.session_id,
+                        prepared.turn_id,
+                    )
                     yield {
-                        "type": "draft_ready",
-                        "task_id": str(task.id),
-                        "message_id": str(assistant.id),
-                        "revision": draft_data.get("revision", 1),
-                        "status": draft_data.get("status", "awaiting_review"),
-                        "draft_markdown": draft_data["draft_markdown"],
+                        "type": "agent_error",
+                        "code": "MESSAGE_PERSISTENCE_ERROR",
+                        "message": "回答保存失败，请稍后重试",
                     }
-            yield event
+                    return
+
+                if draft_data is not None:
+                    saved = get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
+                    assistant = next((item for item in saved if item.role == "assistant"), None)
+                    if assistant is not None:
+                        yield {
+                            "type": "draft_ready",
+                            "task_id": str(task.id),
+                            "message_id": str(assistant.id),
+                            "revision": draft_data.get("revision", 1),
+                            "status": draft_data.get("status", "awaiting_review"),
+                            "draft_markdown": draft_data["draft_markdown"],
+                        }
+                yield event
 
     def get_history(self, session_id: UUID, limit: int = 30, before_id: UUID | None = None) -> HistoryResponse:
         session = get_agent_session(self.db, session_id, self.user_id)
@@ -312,6 +470,12 @@ class ConversationService:
         attachment_size = items[0].get("size") if items else None
         if attachment_name is not None and attachment_size is not None:
             attachment = MessageAttachment(filename=attachment_name, size=attachment_size)
+        content_parts = getattr(message, "content_parts", None)
+        if items and attachment_source_type(items[0]) == ImportSourceType.IMAGE:
+            if items[0].get("purged"):
+                content_parts = None
+            elif content_parts is None and items[0].get("attachment_id"):
+                content_parts = image_content_parts(message.content, items[0]["attachment_id"])
         draft = None
         if task is not None:
             draft = MessageDraft(
@@ -327,6 +491,7 @@ class ConversationService:
             turn_id=message.turn_id,
             role=message.role,
             content=message.content,
+            content_parts=content_parts,
             created_at=message.created_at,
             attachment=attachment,
             draft=draft,
@@ -346,7 +511,8 @@ class ConversationService:
         size = item.get("size")
         object_key = item.get("object_key")
         content_hash = item.get("content_hash")
-        if not all((name, size, object_key, content_hash)):
+        source_type = attachment_source_type(item)
+        if source_type is None or not all((name, size, object_key, content_hash)):
             return None
         return AttachmentData(
             filename=name,
@@ -355,6 +521,7 @@ class ConversationService:
             content_hash=content_hash,
             message_id=message.id,
             attachment_id=UUID(item["attachment_id"]),
+            source_type=source_type,
         )
 
     @staticmethod

@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.auth import get_current_user
 from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
-from app.exceptions import ConflictError, NotFoundError
+from app.exceptions import ConflictError, ImageAttachmentError, NotFoundError, PdfAttachmentError
 from app.models.auth import User
 from app.schemas.chat import (
     ChatRequest,
@@ -26,7 +26,11 @@ from app.schemas.chat import (
     SessionCreateRequest,
     SessionResponse,
 )
+from app.services.chat_image import chat_image_upload_limit
+from app.services.chat_pdf import PdfProviderError, chat_pdf_upload_limit
 from app.services.conversation_service import ConversationService
+from app.services.document_parsing.attachment import source_type_for_filename, upload_limit
+from app.workflows.knowledge_import.schemas.common import ImportSourceType
 from app.services.document_import_application_service import DocumentImportApplicationService
 
 logger = logging.getLogger(__name__)
@@ -75,6 +79,43 @@ def list_sessions(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content=_error_body("AGENT_SESSION_STORE_UNAVAILABLE", "Agent 会话列表暂不可用，请稍后重试"),
         )
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def delete_session(
+    session_id: UUID,
+    request: Request,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    checkpointer = getattr(request.app.state, "agent_checkpointer", None)
+    if checkpointer is None:
+        return JSONResponse(status_code=503, content=_error_body("AGENT_UNAVAILABLE", "会话服务暂不可用，请稍后重试"))
+    try:
+        await service.delete_session(session_id, checkpointer)
+    except NotFoundError as exc:
+        return JSONResponse(status_code=404, content=_error_body("AGENT_SESSION_NOT_FOUND", exc.message))
+    except ConflictError as exc:
+        return JSONResponse(status_code=409, content=_error_body("AGENT_SESSION_CONFLICT", exc.message))
+    except Exception as exc:
+        logger.error("Agent 会话删除失败：会话=%s，异常类型=%s", session_id, type(exc).__name__)
+        return JSONResponse(status_code=503, content=_error_body("AGENT_SESSION_STORE_UNAVAILABLE", "会话删除失败，请稍后重试"))
+    return Response(status_code=204)
+
+
+@router.get("/sessions/{session_id}/messages/{message_id}/image")
+async def get_message_image(
+    session_id: UUID,
+    message_id: UUID,
+    service: ConversationService = Depends(get_conversation_service),
+):
+    try:
+        mime, content = await service.get_image(session_id, message_id)
+    except (NotFoundError, ImageAttachmentError):
+        return JSONResponse(status_code=404, content=_error_body("AGENT_IMAGE_UNAVAILABLE", "图片原件已不可用"))
+    except (OSError, SQLAlchemyError) as exc:
+        logger.error("读取聊天图片失败：消息=%s，异常类型=%s", message_id, type(exc).__name__)
+        return JSONResponse(status_code=503, content=_error_body("AGENT_IMAGE_UNAVAILABLE", "图片暂时无法读取，请稍后重试"))
+    return Response(content=content, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/sessions/{session_id}/messages", response_model=HistoryResponse)
@@ -167,15 +208,32 @@ async def chat(
         )
 
     attachment = None
+    pdf_upload = None
     if file is not None:
+        filename = file.filename or ""
         try:
-            content = await file.read(service.knowledge.MAX_FILE_SIZE + 1)
-            attachment = await service.stage_attachment(body.session_id, file.filename or "", content)
-        except ValueError as exc:
+            source_type = source_type_for_filename(filename)
+            if source_type == ImportSourceType.IMAGE:
+                limit = chat_image_upload_limit()
+            elif source_type == ImportSourceType.PDF:
+                limit = chat_pdf_upload_limit()
+            else:
+                limit = upload_limit()
+            try:
+                content = await file.read(limit + 1)
+            finally:
+                await file.close()
+            if source_type == ImportSourceType.PDF:
+                pdf_upload = (filename, content)
+            else:
+                attachment = await service.stage_attachment(body.session_id, filename, content)
+        except (ValueError, ImageAttachmentError) as exc:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 content=_error_body("AGENT_ATTACHMENT_INVALID", str(exc)),
             )
+        except ConflictError as exc:
+            return JSONResponse(status_code=409, content=_error_body("AGENT_SESSION_CONFLICT", exc.message))
         except NotFoundError:
             return JSONResponse(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -191,7 +249,9 @@ async def chat(
         )
 
     try:
-        if attachment is None:
+        if pdf_upload is not None:
+            prepared = await service.prepare_pdf_turn(body.session_id, body.turn_id, body.message, *pdf_upload)
+        elif attachment is None:
             prepared = service.prepare_turn(body.session_id, body.turn_id, body.message)
         else:
             prepared = service.prepare_turn(body.session_id, body.turn_id, body.message, attachment)
@@ -209,6 +269,11 @@ async def chat(
             status_code=status.HTTP_409_CONFLICT,
             content=_error_body("AGENT_TURN_CONFLICT", exc.message),
         )
+    except PdfAttachmentError as exc:
+        return JSONResponse(status_code=400, content=_error_body("AGENT_ATTACHMENT_INVALID", exc.message))
+    except (PdfProviderError, OSError) as exc:
+        logger.warning("聊天附件处理失败：%s", type(exc).__name__)
+        return JSONResponse(status_code=503, content=_error_body("AGENT_PDF_UNAVAILABLE", "PDF 暂时无法处理，请稍后重试"))
     except SQLAlchemyError:
         await _discard_attachment(service, attachment)
         logger.exception("Agent 用户消息保存失败：session_id=%s", body.session_id)
@@ -288,6 +353,8 @@ def _error_body(code: str, message: str) -> dict[str, Any]:
 
 def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
     """只转发前端所需字段，避免泄露工具参数和本地存储路径。"""
+    if event == "agent_started" and data.get("message_id"):
+        return {"message_id": str(data["message_id"])}
     if event == "message_delta":
         return {"content": str(data.get("content", ""))}
     if event == "draft_ready":
@@ -299,10 +366,15 @@ def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
     if event == "agent_completed":
         return {"final_response": str(data.get("final_response", ""))}
     if event == "agent_error":
-        return {
-            "code": str(data.get("code", "AGENT_ERROR")),
-            "message": "Agent 执行失败，请稍后重试" if data.get("code") != "MESSAGE_PERSISTENCE_ERROR" else "回答保存失败，请稍后重试",
-        }
+        code = str(data.get("code", "AGENT_ERROR"))
+        message = {
+            "MESSAGE_PERSISTENCE_ERROR": "回答保存失败，请稍后重试",
+            ImageAttachmentError.code: str(data.get("message", "图片原件已不可用")),
+            PdfAttachmentError.code: str(data.get("message", "PDF 暂时无法读取")),
+            "AGENT_SESSION_BUSY": "会话正在处理消息，请稍后重试",
+            "AGENT_SESSION_CONFLICT": "会话已删除或正在删除",
+        }.get(code, "Agent 执行失败，请稍后重试")
+        return {"code": code, "message": message}
     if event == "tool_started":
         return {key: data[key] for key in ("tool", "call_id") if key in data}
     if event == "tool_completed":

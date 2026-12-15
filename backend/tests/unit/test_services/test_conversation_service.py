@@ -25,7 +25,10 @@ def _message(session_id, turn_id, role, content):
 
 
 def _db():
-    return SimpleNamespace(commit=lambda: None, rollback=lambda: None, flush=lambda: None)
+    return SimpleNamespace(
+        commit=lambda: None, rollback=lambda: None, flush=lambda: None,
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+    )
 
 
 def test_user_message_is_committed_before_graph_events(monkeypatch):
@@ -36,7 +39,11 @@ def test_user_message_is_committed_before_graph_events(monkeypatch):
     db.commit = lambda: calls.append("commit")
     monkeypatch.setattr(module, "get_agent_session", lambda db, value, user_id: session)
     monkeypatch.setattr(module, "get_turn_messages", lambda *args: [])
-    monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: calls.append(("message", kwargs["role"])))
+    def create_message(*args, **kwargs):
+        calls.append(("message", kwargs["role"]))
+        return _message(session_id, turn_id, "user", "问题")
+
+    monkeypatch.setattr(module, "create_agent_message", create_message)
     monkeypatch.setattr(module, "touch_agent_session", lambda *args: calls.append("touch"))
 
     prepared = ConversationService(db, uuid4()).prepare_turn(session_id, turn_id, "问题")
@@ -78,7 +85,7 @@ def test_user_message_commit_failure_rolls_back_and_prevents_agent_start(monkeyp
     db.rollback = lambda: rolled_back.append(True)
     monkeypatch.setattr(module, "get_agent_session", lambda *args: _session(session_id))
     monkeypatch.setattr(module, "get_turn_messages", lambda *args: [])
-    monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: _message(session_id, uuid4(), "user", "问题"))
     monkeypatch.setattr(module, "touch_agent_session", lambda *args: None)
 
     with pytest.raises(RuntimeError, match="write failed"):
@@ -91,9 +98,8 @@ def test_completed_turn_is_replayed_without_graph_execution(monkeypatch):
     session = _session(session_id)
     assistant = _message(session_id, turn_id, "assistant", "已保存回答")
     monkeypatch.setattr(module, "get_agent_session", lambda *args: session)
-    monkeypatch.setattr(module, "get_turn_messages", lambda *args: [
-        _message(session_id, turn_id, "user", "问题"), assistant,
-    ])
+    user = _message(session_id, turn_id, "user", "问题")
+    monkeypatch.setattr(module, "get_turn_messages", lambda *args: [user, assistant])
 
     service = ConversationService(_db(), uuid4())
     prepared = service.prepare_turn(session_id, turn_id, "问题")
@@ -101,7 +107,7 @@ def test_completed_turn_is_replayed_without_graph_execution(monkeypatch):
 
     assert prepared.replay_response == "已保存回答"
     assert events == [
-        {"type": "agent_started"},
+        {"type": "agent_started", "message_id": str(user.id)},
         {"type": "agent_completed", "final_response": "已保存回答"},
     ]
 
@@ -119,6 +125,7 @@ def test_agent_error_keeps_user_message_and_does_not_insert_assistant(monkeypatc
     session_id, turn_id = uuid4(), uuid4()
     db = _db()
     assistant_inserts = []
+    monkeypatch.setattr(module, "get_agent_session", lambda *args: _session(session_id))
     monkeypatch.setattr(module, "stream_agent", _events([{"type": "agent_started"}, {"type": "agent_error", "message": "失败"}]))
     monkeypatch.setattr(module, "create_agent_message", lambda *args, **kwargs: assistant_inserts.append(kwargs["role"]))
     service = ConversationService(db, uuid4())
@@ -153,6 +160,7 @@ def test_assistant_is_saved_before_completed_event(monkeypatch):
 def test_assistant_persistence_failure_replaces_completed_event(monkeypatch):
     session_id, turn_id = uuid4(), uuid4()
     db = _db()
+    monkeypatch.setattr(module, "get_agent_session", lambda *args: _session(session_id))
     monkeypatch.setattr(module, "stream_agent", _events([
         {"type": "agent_completed", "final_response": "回答"},
     ]))

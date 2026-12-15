@@ -7,7 +7,7 @@ from alembic import context
 
 # 导入 Base 和所有模型
 from app.database import Base
-from app.config import get_settings
+from app.config.base import get_database_settings
 from app.models.knowledge import (
     Category,
     KnowledgePoint,
@@ -21,7 +21,7 @@ from app.models.user_memory import UserMemory
 # access to the values within the .ini file in use.
 config = context.config
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", get_settings().DATABASE_URL.replace("%", "%%"))
+    config.set_main_option("sqlalchemy.url", get_database_settings().DATABASE_URL.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

@@ -10,6 +10,7 @@ from app.exceptions import ConflictError
 from app.models.knowledge import Category
 from app.schemas.knowledge_parse import CategoryDraft, KnowledgePointDraft, ParsedKnowledge
 from app.services.knowledge_service import KnowledgeService
+from app.services.document_parsing.markdown_text import remove_image_references
 from app.utils.markdown import parse_markdown_blocks, split_markdown_lines, strip_blank_lines
 
 PENDING_CATEGORY = "待定"
@@ -82,7 +83,7 @@ class KnowledgeImportService:
         self.created_object_keys: list[str] = []
 
     def import_markdown(self, markdown: str) -> None:
-        parsed = parse_draft_markdown(markdown)
+        parsed = parse_draft_markdown(remove_image_references(markdown, strict=True))
         for category in parsed.categories:
             if any(point.title in DEFAULT_POINT_TITLES for point in category.knowledge_points):
                 raise ConflictError(f"请为「{category.title}」分类下使用默认标题的知识点填写实际标题")

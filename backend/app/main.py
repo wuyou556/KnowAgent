@@ -8,24 +8,35 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from urllib.parse import urlsplit
-from app.config import get_settings
+from app.config.agent import get_checkpoint_settings
+from app.config.base import get_app_settings, get_auth_settings
+from app.config.document_import import get_document_import_settings, get_mineru_settings
+from app.config.models import get_chat_model_settings, get_vlm_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
 from app.llm.client import create_knowledge_organizer_model
+from app.services.document_parsing.document_parser import DocumentParser
+from app.services.document_parsing.mineru_parser import MinerUParser
+from app.services.document_parsing.vlm_parser import VLMParser
 from app.workflows.knowledge_import.graph import build_knowledge_import_graph
 from app.api.v1 import api_router
 from app.exceptions import KnowAgentError, ConflictError, DuplicateError, NotFoundError
 
-settings = get_settings()
+app_settings = get_app_settings()
+auth_settings = get_auth_settings()
 
 logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with open_checkpointer(settings) as checkpointer:
+    async with open_checkpointer(get_checkpoint_settings()) as checkpointer:
         graph = build_agent_runtime(checkpointer)
         import_graph = build_knowledge_import_graph(
             checkpointer=checkpointer, model_factory=create_knowledge_organizer_model,
+            document_parser=DocumentParser(
+                MinerUParser(get_mineru_settings(), get_document_import_settings()),
+                VLMParser(get_vlm_settings(), get_document_import_settings(),),
+            ),
         )
         graph.document_import_graph = import_graph
         app.state.agent_checkpointer = checkpointer
@@ -41,13 +52,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title=settings.APP_NAME,
-    debug=settings.DEBUG,
+    title=app_settings.APP_NAME,
+    debug=app_settings.DEBUG,
     lifespan=lifespan,
 )
 
 # 仅允许配置的同源地址进行修改请求；不信任浏览器之外的请求伪装成用户操作。
-allowed_origins = {origin.strip().rstrip("/") for origin in settings.AUTH_ALLOWED_ORIGINS.split(",") if origin.strip()}
+allowed_origins = {origin.strip().rstrip("/") for origin in auth_settings.AUTH_ALLOWED_ORIGINS.split(",") if origin.strip()}
 def _valid_origin(origin: str) -> bool:
     parsed = urlsplit(origin)
     return bool(parsed.netloc and not parsed.username and not parsed.password and not parsed.path
@@ -55,7 +66,7 @@ def _valid_origin(origin: str) -> bool:
 
 if any(not _valid_origin(origin) for origin in allowed_origins):
     raise RuntimeError("请求来源配置无效")
-if not settings.DEBUG and (not allowed_origins or any(urlsplit(origin).scheme != "https" for origin in allowed_origins)):
+if not app_settings.DEBUG and (not allowed_origins or any(urlsplit(origin).scheme != "https" for origin in allowed_origins)):
     raise RuntimeError("生产环境必须配置 HTTPS 来源")
 
 @app.middleware("http")
@@ -140,4 +151,4 @@ if __name__ == "__main__":
         # psycopg 的异步连接不支持 Windows 默认的 ProactorEventLoop。
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True, forwarded_allow_ips=settings.AUTH_TRUSTED_PROXY_IPS)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True, forwarded_allow_ips=auth_settings.AUTH_TRUSTED_PROXY_IPS)

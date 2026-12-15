@@ -1,11 +1,11 @@
-from app.config import get_settings
+from app.config.models import get_embedding_settings
 from openai import AsyncOpenAI
 import math
 
 
 class EmbeddingsService:
     def __init__(self):
-        self.settings = get_settings()
+        self.settings = get_embedding_settings()
         self.client = AsyncOpenAI(
             api_key=self.settings.QWEN_API_KEY,
             base_url=self.settings.QWEN_BASE_URL,

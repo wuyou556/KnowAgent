@@ -164,20 +164,22 @@ def test_postgres_search_uses_literal_matching_and_limit():
 def test_app_lifespan_registers_search_tool(monkeypatch):
     from contextlib import asynccontextmanager
     from fastapi import FastAPI
+    from langgraph.checkpoint.memory import InMemorySaver
+    from types import SimpleNamespace
     import app.main as main
 
     captured = {}
 
     @asynccontextmanager
     async def fake_checkpointer(settings):
-        yield object()
+        yield InMemorySaver()
 
     monkeypatch.setattr(main, "open_checkpointer", fake_checkpointer)
     monkeypatch.setattr("app.bootstrap.agent.create_chat_model", lambda: object())
 
     def fake_build_graph(llm, registry, checkpointer, skill_manager):
         captured["registry"] = registry
-        return object()
+        return SimpleNamespace()
 
     monkeypatch.setattr("app.bootstrap.agent.build_graph", fake_build_graph)
 
@@ -215,6 +217,7 @@ def test_bootstrap_registers_knowledge_tools(monkeypatch):
         "list_knowledge_outline",
         "load_skill",
         "prepare_knowledge_draft",
+        "read_chat_image",
         "retrieve_knowledge",
         "search_knowledge_points",
     ]

@@ -11,12 +11,12 @@ from pydantic import ValidationError
 import app.agent.checkpointer as module
 import app.main as main
 import app.bootstrap.agent as agent_bootstrap
-from app.config import Settings
+from app.config.agent import CheckpointSettings
 from tests.integration.test_agent.agent_fakes import make_llm
 
 
 def _settings(**kwargs):
-    return Settings(_env_file=None, **kwargs)
+    return CheckpointSettings(_env_file=None, **kwargs)
 
 
 def test_checkpoint_config_accepts_postgres_and_rejects_sqlalchemy_uri():

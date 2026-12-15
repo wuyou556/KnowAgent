@@ -11,6 +11,7 @@
         <button class="agent-icon-button" type="button" aria-label="更多操作" :aria-expanded="moreOpen" @click.stop="moreOpen = !moreOpen; sessionPanelOpen = false"><AppIcon name="more" :size="20" /></button>
         <div v-if="moreOpen" class="agent-more-menu" role="menu" @click.stop>
           <button type="button" role="menuitem" :disabled="sending || loadingHistory" @click="newSession"><AppIcon name="plus" :size="17" />新建会话</button>
+          <button type="button" role="menuitem" :disabled="!sessionId || sending || loadingHistory || !!savingDraftId" @click="removeSession">删除当前会话</button>
         </div>
 
         <section v-if="sessionPanelOpen" class="agent-session-panel" role="dialog" aria-label="选择会话" @click.stop>
@@ -33,6 +34,7 @@
 
     <main ref="scrollArea" class="agent-scroll" aria-label="对话内容" @scroll="updateScrollPosition">
       <div class="agent-content">
+        <p v-if="deleteError" class="agent-notice agent-notice--error" role="alert">{{ deleteError }}</p>
         <div v-if="loadingOlder" class="agent-notice" role="status">正在加载更早的消息…</div>
         <div v-else-if="olderError" class="agent-notice agent-notice--error" role="alert">{{ olderError }} <button type="button" @click="loadOlder">重试</button></div>
         <div v-else-if="hasMore" class="agent-notice"><button type="button" @click="loadOlder">加载更早的消息</button></div>
@@ -45,7 +47,16 @@
           <img :src="mascot" alt="" /><div><p class="agent-eyebrow">你好，我是你的学习助手</p><h1>今天想了解什么？</h1><p>从一个问题开始，一起整理思路、探索知识。</p></div>
         </div>
         <div v-for="(message, index) in messages" :key="message.message_id || `${message.turn_id || 'local'}-${message.role}-${index}`" :class="['agent-message', `agent-message--${message.role}`]">
-          <template v-if="message.role === 'user'"><div class="agent-user-text"><span v-if="message.attachment" class="agent-message-attachment">📎 {{ message.attachment.filename }}</span>{{ message.content }}</div><span class="agent-user-avatar" aria-hidden="true">我</span></template>
+          <template v-if="message.role === 'user'">
+            <div class="agent-user-text">
+              {{ message.content }}
+              <img v-if="message.message_id && (message.uploadedImage || message.content_parts?.some((part) => part.type === 'image'))"
+                class="agent-message-image" :src="agentMessageImageUrl(sessionId, message.message_id)"
+                :alt="message.attachment?.filename || '消息图片'" loading="lazy" />
+              <span v-else-if="message.attachment" class="agent-message-attachment">📎 {{ message.attachment.filename }}</span>
+            </div>
+            <span class="agent-user-avatar" aria-hidden="true">我</span>
+          </template>
           <template v-else>
             <img class="agent-avatar" :src="mascot" alt="" />
             <div class="agent-answer">
@@ -63,8 +74,8 @@
               <p v-if="message.status === 'running' && !message.content" class="agent-thinking" role="status">正在思考…</p>
               <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">
                 {{ message.error || '回答未完成，请稍后重试。' }}
-                <span>{{ ['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT'].includes(message.errorCode || '') ? '本轮用户消息已记录；重新填写并发送会作为新一轮处理。' : '网络中断后可使用原轮次重试，避免重复执行。' }}</span>
-                <button v-if="!['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT'].includes(message.errorCode || '')" type="button" :disabled="sending" @click="retryTurn(index)">重试本轮</button>
+                <span>{{ canRetryTurn(message) ? '可以使用原轮次重试，避免重复执行。' : '重新填写并发送会作为新一轮处理。' }}</span>
+                <button v-if="canRetryTurn(message)" type="button" :disabled="sending" @click="retryTurn(index)">重试本轮</button>
                 <button type="button" :disabled="sending" @click="restoreDraft(index)">重新填写</button>
               </div>
             </div>
@@ -78,7 +89,8 @@
         <textarea v-model="draft" aria-label="输入消息" placeholder="向你的学习助手提问..." rows="2" maxlength="8000" :disabled="loadingHistory || !!historyError" @keydown="onKeydown"></textarea>
         <div v-if="selectedFile">附件：{{ selectedFile.name }} <button type="button" @click="selectedFile = null">移除</button></div>
         <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
-        <div class="agent-composer__footer"><label class="agent-attachment-picker" :class="{ 'is-disabled': sending || loadingHistory }" title="选择 Markdown 文件"><AppIcon name="paperclip" :size="21" /><input type="file" accept=".md,.markdown" aria-label="选择 Markdown 文件" :disabled="sending || loadingHistory" @change="selectAttachment" /></label><span>{{ draft.length }}/8000</span><button type="submit" :disabled="(!draft.trim() && !selectedFile) || sending || loadingHistory || !!historyError" aria-label="发送消息">↑</button></div>
+        <p v-if="selectedFile && /\.(pdf|png|jpe?g)$/i.test(selectedFile.name)">解析时可能将此文件发送给第三方服务，请勿上传敏感文档。</p>
+        <div class="agent-composer__footer"><label class="agent-attachment-picker" :class="{ 'is-disabled': sending || loadingHistory }" title="选择 Markdown、PDF 或图片"><AppIcon name="paperclip" :size="21" /><input type="file" accept=".md,.markdown,.pdf,.png,.jpg,.jpeg" aria-label="选择 Markdown、PDF 或图片" :disabled="sending || loadingHistory" @change="selectAttachment" /></label><span>{{ draft.length }}/8000</span><button type="submit" :disabled="(!draft.trim() && !selectedFile) || sending || loadingHistory || !!historyError" aria-label="发送消息">↑</button></div>
       </form>
       <p>AI 生成的内容可能存在错误，请核实重要信息。</p>
     </div>
@@ -90,7 +102,7 @@ import { auth } from '../features/auth/session'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '../components/common/AppIcon.vue'
 import AppNav from '../components/navigation/AppNav.vue'
-import { AgentApiError, createAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft } from '../api/agent'
+import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
 import type { AgentSessionListItem, ChatMessage } from '../features/agent/types'
@@ -110,13 +122,14 @@ function selectAttachment(event: Event) {
   const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
   attachmentError.value = ''
   if (!file) return
-  if (!/\.(md|markdown)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024) { attachmentError.value = '请选择非空且不超过 10 MiB 的 Markdown 文件。'; return }
+  if (!/\.(md|markdown|pdf|png|jpe?g)$/i.test(file.name) || !file.size) { attachmentError.value = '请选择非空的 Markdown、PDF、PNG 或 JPEG 附件。'; return }
   selectedFile.value = file
 }
 const sending = ref(false)
 const savingDraftId = ref<string | null>(null)
 const loadingHistory = ref(false)
 const historyError = ref('')
+const deleteError = ref('')
 const olderError = ref('')
 const loadingOlder = ref(false)
 const hasMore = ref(false)
@@ -178,8 +191,38 @@ async function newSession() {
     if (!disposed && !current.signal.aborted) historyError.value = error instanceof Error ? error.message : '新建会话失败，请稍后重试。'
   } finally { if (historyController === current) { historyController = undefined; loadingHistory.value = false } }
 }
+async function removeSession() {
+  if (!sessionId.value || sending.value || loadingHistory.value || savingDraftId.value) return
+  if (!window.confirm('删除此会话及其所有聊天附件？已入库的知识会保留。')) return
+  const id = sessionId.value
+  const current = new AbortController()
+  moreOpen.value = false
+  historyController?.abort()
+  olderController?.abort()
+  historyController = current
+  loadingHistory.value = true
+  deleteError.value = ''
+  try {
+    await deleteAgentSession(id, current.signal)
+    if (disposed || current.signal.aborted) return
+    sessions.value = sessions.value.filter((session) => session.session_id !== id)
+    sessionsTotal.value = Math.max(0, sessionsTotal.value - 1)
+    sessionId.value = ''
+    saveSession('')
+    messages.value = []
+    loadingHistory.value = false
+    await newSession()
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) deleteError.value = error instanceof Error ? error.message : '删除会话失败，请稍后重试。'
+  } finally {
+    if (historyController === current) {
+      historyController = undefined
+      loadingHistory.value = false
+    }
+  }
+}
 async function selectSession(session: AgentSessionListItem) {
-  if (sending.value || session.session_id === sessionId.value) { sessionPanelOpen.value = false; return }
+  if (sending.value || loadingHistory.value || session.session_id === sessionId.value) { sessionPanelOpen.value = false; return }
   sessionPanelOpen.value = false; moreOpen.value = false; sessionId.value = session.session_id; saveSession(session.session_id); messages.value = []; await loadHistory()
 }
 async function loadHistory() {
@@ -234,10 +277,12 @@ async function send() {
   const file = selectedFile.value ?? undefined
   if ((!text.trim() && !file) || text.length > 8000 || sending.value || loadingHistory.value || historyError.value) return
   const prompt = text.trim()
+  attachmentError.value = ''
   selectedFile.value = null
   const turnId = crypto.randomUUID(); draft.value = ''; followBottom = true
   messages.value.push({ role: 'user', content: prompt, turn_id: turnId, attachment: file ? { filename: file.name, size: file.size } : null }); messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })
   const answer = messages.value[messages.value.length - 1]!
+  if (file && /\.pdf$/i.test(file.name)) answer.retryPdf = file
   await runTurn(answer, prompt, turnId, file)
 }
 async function runTurn(answer: ChatMessage, text: string, turnId: string, file?: File) {
@@ -245,11 +290,45 @@ async function runTurn(answer: ChatMessage, text: string, turnId: string, file?:
   answer.content = ''; answer.status = 'running'; answer.error = undefined; answer.errorCode = undefined; answer.tools = []; sending.value = true
   const current = new AbortController(); chatController = current
   scrollToBottom()
-  try { await streamAgentChat(sessionId.value, turnId, text, file, (event) => { applyAgentEvent(answer, event); scrollToBottom() }, current.signal) }
-  catch (error) { if (!disposed && !current.signal.aborted) { answer.status = 'failed'; answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。'; answer.errorCode = error instanceof AgentApiError && error.status === 409 ? 'AGENT_TURN_CONFLICT' : undefined } }
+  try {
+    await streamAgentChat(sessionId.value, turnId, text, file, (event) => {
+      if (event.type === 'agent_started' && event.data.message_id && file && /\.(png|jpe?g)$/i.test(file.name)) {
+        const user = messages.value.find((message) => message.role === 'user' && message.turn_id === turnId)
+        if (user) {
+          user.message_id = event.data.message_id
+          user.uploadedImage = true
+        }
+      }
+      applyAgentEvent(answer, event)
+      if (event.type === 'agent_completed') answer.retryPdf = undefined
+      scrollToBottom()
+    }, current.signal)
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) {
+      if (file && error instanceof AgentApiError && error.status === 400) {
+        messages.value = messages.value.filter((message) => message.turn_id !== turnId)
+        draft.value = text
+        selectedFile.value = file
+        attachmentError.value = error.message
+        return
+      }
+      answer.status = 'failed'
+      answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。'
+      answer.errorCode = error instanceof AgentApiError && error.status === 409 ? 'AGENT_TURN_CONFLICT' : undefined
+    }
+  }
   finally { if (chatController === current) chatController = undefined; if (!disposed) { sending.value = false }; scrollToBottom() }
 }
-async function retryTurn(index: number) { const answer = messages.value[index]; const user = messages.value[index - 1]; if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return; await runTurn(answer, user.content, answer.turn_id, undefined) }
+function canRetryTurn(answer: ChatMessage) {
+  if (answer.retryPdf) return answer.errorCode !== 'AGENT_TURN_CONFLICT'
+  return !['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT', 'AGENT_IMAGE_UNAVAILABLE', 'AGENT_PDF_UNAVAILABLE'].includes(answer.errorCode || '')
+}
+async function retryTurn(index: number) {
+  const answer = messages.value[index]
+  const user = messages.value[index - 1]
+  if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return
+  await runTurn(answer, user.content, answer.turn_id, answer.retryPdf)
+}
 async function confirmMessageDraft(message: ChatMessage) {
   if (!message.message_id || !message.draft || savingDraftId.value) return
   savingDraftId.value = message.message_id
@@ -299,6 +378,7 @@ onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderContro
 .agent-scroll { overflow-anchor:none; min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; }.agent-content { width:min(100% - 48px,1120px); margin:auto; padding:42px 0 28px; }.agent-welcome { display:flex; align-items:center; justify-content:center; gap:24px; min-height:42vh; }.agent-welcome img { width:140px; }.agent-welcome h1 { margin:0 0 12px; font-size:32px; }.agent-welcome p { color:var(--ka-text-secondary); }.agent-eyebrow { color:var(--ka-primary-hover)!important; font-weight:700; }.agent-message { margin-bottom:36px; }.agent-message--user { display:flex; justify-content:flex-end; align-items:flex-start; gap:12px; }.agent-user-text { max-width:70%; padding:14px 22px; border-radius:24px; background:#fce4c4; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }.agent-user-avatar { display:grid; width:38px; height:38px; flex:none; place-items:center; border-radius:50%; color:#a46d37; background:#f5dfc3; font-size:13px; font-weight:700; }.agent-message--assistant { display:flex; gap:24px; align-items:flex-start; }.agent-avatar { width:76px; height:76px; flex:none; object-fit:contain; border-radius: 100%;}.agent-answer { min-width:0; flex:1; max-width:960px; padding-top:10px; }.agent-answer__label { font-weight:700; margin-bottom:16px; }.agent-answer__label span { margin-left:6px; color:var(--ka-text-muted); font-size:12px; font-weight:400; }.agent-thinking { color:var(--ka-text-secondary); }.agent-tools { margin-bottom:18px; padding:4px 18px; border:1px solid var(--ka-border); border-left:3px solid var(--ka-primary); border-radius:16px; background:rgba(255,252,246,.72); }.agent-tool { display:flex; align-items:center; gap:12px; padding:12px 0; }.agent-tool + .agent-tool { border-top:1px solid var(--ka-border); }.agent-tool__icon { color:var(--ka-primary); }.agent-tool__state { margin-left:auto; font-size:12px; color:#a56a2c; }.agent-tool__state--success { color:#548460; }.agent-tool__state--failed { color:#b35245; }.agent-notice { padding:18px; border-radius:16px; background:var(--ka-surface); color:var(--ka-text-secondary); }.agent-notice--error { color:#a34f40; }.agent-notice p { margin:8px 0; }.agent-notice button,.agent-answer__error button { margin-right:14px; padding:0; border:0; color:var(--ka-primary-hover); background:none; text-decoration:underline; }.agent-answer__error { margin-top:15px; color:#a34f40; font-size:13px; }.agent-answer__error span { display:block; margin:6px 0; color:var(--ka-text-secondary); }.agent-composer-wrap { flex:none; width:min(100% - 48px,1120px); margin:0 auto; padding:12px 0 14px; }.agent-composer { padding:15px 18px 10px; border:1px solid var(--ka-border); border-radius:24px; background:rgba(255,252,246,.96); box-shadow:0 10px 35px var(--ka-shadow); }.agent-composer:focus-within { border-color:var(--ka-primary); }.agent-composer textarea { display:block; width:100%; max-height:160px; min-height:46px; resize:vertical; border:0; outline:0; color:var(--ka-text); background:transparent; line-height:1.6; }.agent-composer textarea::placeholder { color:var(--ka-text-muted); }.agent-composer__footer { display:flex; justify-content:space-between; align-items:center; color:var(--ka-text-muted); font-size:12px; }.agent-composer__footer button { width:40px; height:40px; border:0; border-radius:50%; color:white; background:var(--ka-primary); font-size:25px; }.agent-composer__footer button:disabled { opacity:.45; cursor:not-allowed; }.agent-composer-wrap > p { margin:8px 0 0; text-align:center; color:var(--ka-text-muted); font-size:11px; }.agent-markdown { color:var(--ka-text); line-height:1.8; overflow-wrap:anywhere; }.agent-markdown :deep(h1),.agent-markdown :deep(h2),.agent-markdown :deep(h3) { line-height:1.4; margin:22px 0 12px; }.agent-markdown :deep(h1) { font-size:24px; }.agent-markdown :deep(h2) { font-size:20px; }.agent-markdown :deep(h3) { font-size:18px; }.agent-markdown :deep(a) { color:var(--ka-primary-hover); text-decoration:underline; }.agent-markdown :deep(pre) { margin:0; padding:16px; overflow-x:auto; background:#f7ebdd; border-radius:0 0 14px 14px; line-height:1.7; }.agent-markdown :deep(code) { font-family:Consolas,monospace; }.agent-markdown :deep(.agent-code-head) { display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding:8px 14px; border-radius:14px 14px 0 0; background:#f2dfc9; color:var(--ka-text-secondary); font-size:12px; }.agent-markdown :deep(.agent-code-copy) { border:0; color:var(--ka-primary-hover); background:transparent; }.agent-markdown :deep(.hljs-keyword),.agent-markdown :deep(.hljs-selector-tag) { color:#a45836; }.agent-markdown :deep(.hljs-string) { color:#64805a; }.agent-markdown :deep(.hljs-number),.agent-markdown :deep(.hljs-literal) { color:#ad7838; }.agent-markdown :deep(.hljs-comment) { color:#9a8b78; }
 @media (max-width:767px) { .agent-header { height:64px; gap:12px; padding:0 16px; }.agent-brand { font-size:18px; }.agent-header__title { font-size:14px; }.agent-header__actions { min-width:0; }.agent-session-trigger { min-width:0; max-width:150px; padding:7px 9px; font-size:12px; }.agent-session-trigger svg:first-child { display:none; }.agent-icon-button { width:36px; height:36px; }.agent-content { width:calc(100% - 32px); padding-top:24px; }.agent-message--assistant { gap:12px; }.agent-avatar { width:48px; height:48px; }.agent-user-text { max-width:85%; }.agent-welcome { flex-direction:column; text-align:center; gap:4px; }.agent-welcome img { width:110px; }.agent-welcome h1 { font-size:26px; }.agent-composer-wrap { width:calc(100% - 24px); padding-bottom:8px; }.agent-composer { border-radius:20px; }.agent-tool { font-size:14px; }.agent-session-panel { position:fixed; top:68px; right:12px; left:12px; width:auto; max-height:min(590px,calc(100dvh - 86px)); }.agent-session-panel__new { margin-top:auto; } }
 @media (max-width:390px) { .agent-divider,.agent-header__title { display:none; } }
+.agent-message-image { display:block; max-width:min(100%, 420px); max-height:360px; margin:6px 0; border-radius:10px; object-fit:contain; }
 .agent-message-attachment { display:block; margin-bottom:8px; padding:7px 10px; border-radius:9px; background:rgba(255,255,255,.6); font-size:12px; }
 .message-draft-card { display:grid; gap:10px; margin-top:16px; padding:14px; border:1px solid var(--ka-border); border-radius:14px; background:var(--ka-surface); }
 .message-draft-card header { display:flex; justify-content:space-between; gap:12px; align-items:center; }

@@ -148,6 +148,14 @@ Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失�
 
 会话列表接口说明见 [API_AGENT_SESSION_LIST.md](API_AGENT_SESSION_LIST.md)。
 
+## 文档导入解析
+
+聊天支持单个 Markdown、PDF、PNG 或 JPEG 附件。Markdown 直接读取；PDF 和图片先使用 MinerU 轻量接口，遇到技术故障才切换到 DeepSeek 备用解析。备用图片识别使用 `VLM_MODEL`，PDF 使用 DeepSeek OCR。解析结果仍走草稿审核，确认后才保存为文字知识。
+
+从 `.env.example` 复制并核对带中文说明的解析配置。请在 DeepSeek 控制台单独创建备用 API 密钥并填入 `backend/.env` 的 `VLM_API_KEY`，不要复制主 Agent 的 `DEEPSEEK_API_KEY`。修改配置后重启后端。留空时 Markdown 与 MinerU 主解析照常工作，但备用解析不可用。不要提交或传递实际密钥。联调使用非敏感文件，不把本地文件删除视为第三方文件删除。
+
+聊天图片由主模型直接理解。用户可以用自然语言询问当前图片或会话中的历史图片。上传支持 PNG、JPEG，最长边为 8192 像素。升级本版本时先运行 `python -m alembic upgrade head`，为聊天消息添加图文正文列。聊天附件保留到会话删除，届时清理本地原件和会话关联检查点。已确认入库的知识继续保留。导入任务结束时仅清理对应的导入检查点。
+
 ## 系统 Skill
 
 系统 Skill 放在 `backend/skills/<名称>/SKILL.md`，元数据格式见 `backend/skills/README.md`。启动时读取名称与描述，Agent 通过 `load_skill` 工具按需读取正文，正文作为工具结果进入对话历史。

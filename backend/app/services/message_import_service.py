@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.context import AgentContext
-from app.config import get_settings
+from app.config.base import get_storage_settings
 from app.models.agent import AgentMessage, AgentSession
 from app.services.knowledge_service import LocalFileStorage
 
@@ -20,7 +20,7 @@ class MessageImportService:
     def __init__(self, db: Session, context: AgentContext):
         self.db = db
         self.context = context
-        self.storage = LocalFileStorage(get_settings().UPLOAD_DIR)
+        self.storage = LocalFileStorage(get_storage_settings().UPLOAD_DIR)
 
     def create_draft(self) -> dict[str, object]:
         if self.context.message_id is None or self.context.attachment_object_key is None:
