@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
-from app.models.knowledge import Category, KnowledgePoint
+from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 from app.crud.knowledge_point import (
     create_knowledge_point,
     get_knowledge_point_by_id,
@@ -135,8 +135,11 @@ class KnowledgeService:
         self.storage = LocalFileStorage(settings.UPLOAD_DIR)
 
     # ---------- 内部工具 ----------
-    def _save_tree(self, parsed: ParsedKnowledge, created_object_keys: list[str]) -> None:
-        """持久化分类与知识点，并记录需要在事务失败时清理的文件。"""
+    def _save_tree(
+        self, parsed: ParsedKnowledge, created_object_keys: list[str],
+    ) -> list[tuple[KnowledgeChunk, KnowledgePoint]]:
+        """写入分类和知识点，并返回本次生成的分块及其所属知识点。"""
+        rows = []
         for category in parsed.categories:
             if category.category_id is not None:
                 category_row = self.db.execute(select(Category).where(Category.id == category.category_id, Category.user_id == self.user_id)).scalar_one_or_none()
@@ -168,7 +171,7 @@ class KnowledgeService:
                 created_object_keys.append(object_key)
                 self.storage.save_sync(object_key, content_bytes)
 
-                create_knowledge_point(
+                knowledge_point = create_knowledge_point(
                     db=self.db,
                     user_id=self.user_id,
                     id=point_id,
@@ -179,8 +182,10 @@ class KnowledgeService:
                     content_titles=extract_content_titles(content),
                     object_key=object_key,
                 )
-                rebuild_knowledge_point_chunks(self.db, point_id)
-        
+                chunks = rebuild_knowledge_point_chunks(self.db, point_id)
+                rows.extend((chunk, knowledge_point) for chunk in chunks)
+        return rows
+
     # ---------- 对外接口 ----------
 
     def search_knowledge_points(self, keyword: str) -> KnowledgePointSearchResult:

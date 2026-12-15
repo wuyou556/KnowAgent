@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.exceptions import ConflictError
-from app.models.knowledge import Category
+from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
 from app.schemas.knowledge_parse import CategoryDraft, KnowledgePointDraft, ParsedKnowledge
 from app.services.knowledge_service import KnowledgeService
 from app.services.document_parsing.markdown_text import remove_image_references
@@ -82,7 +82,7 @@ class KnowledgeImportService:
         self.storage = KnowledgeService(self.db, self.user_id)
         self.created_object_keys: list[str] = []
 
-    def import_markdown(self, markdown: str) -> None:
+    def import_markdown(self, markdown: str) -> list[tuple[KnowledgeChunk, KnowledgePoint]]:
         parsed = parse_draft_markdown(remove_image_references(markdown, strict=True))
         for category in parsed.categories:
             if any(point.title in DEFAULT_POINT_TITLES for point in category.knowledge_points):
@@ -94,7 +94,7 @@ class KnowledgeImportService:
         for category in parsed.categories:
             category.category_id = existing_categories.get(category.title.strip().lower())
 
-        self.storage._save_tree(parsed, self.created_object_keys)
+        return self.storage._save_tree(parsed, self.created_object_keys)
 
     def cleanup(self) -> None:
         for object_key in self.created_object_keys:

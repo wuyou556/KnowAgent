@@ -15,7 +15,7 @@ Single-context repo: one `CONTEXT.md` at root + `docs/adr/` for architectural de
 ### 关键约定：
 - 你负责后端部分的实现，不可操作和修改frontend文件夹，非必要无需读取前端文件夹中内容
 - `knowledge_points` 单表自引用，`parent_id` 表示层级，`full_title` 用 **`/`** 分隔完整路径并保证同名区分
-- 向量直接存 `knowledge_points.embedding VECTOR(1024)`，NULL 即未向量化，无独立状态字段（`knowledge_chunks` 已废弃）
+- 知识点正文切分为 `knowledge_chunks`，每个分块存储 1024 维向量。
 - 掌握度记在子 KP，大 KP 由子 KP 聚合
 - 单用户，不做多租户
 - 时间列统一 `TIMESTAMP(timezone=True)` + `lambda: datetime.now(timezone.utc)`，禁用 `datetime.utcnow`
@@ -24,22 +24,11 @@ Single-context repo: one `CONTEXT.md` at root + `docs/adr/` for architectural de
 
 ## 架构
 
-上传与解析解耦。两条独立队列，worker 是**独立进程，不挂载在 FastAPI `main` 上**，仅通过数据库通信：
-
-- `python -m app.worker.parse` —— 文件级，轮询 `knowledge_sources.parse_status`
-- `python -m app.worker.embed` —— 知识点级，轮询 `knowledge_embedding_tasks`
-
-队列 = PostgreSQL 轮询 + `FOR UPDATE SKIP LOCKED`，不引入 Redis / Celery。
-
-LLM 解析结果先存 `knowledge_sources.parsed_result` 草稿，**经用户确认后**才写 `knowledge_points`。
-
-`parse_status`：`pending → parsing → awaiting_confirm → confirmed`，另有 `rejected` / `failed`。
+文档导入工作流生成 Markdown 草稿后等待用户审核。用户确认时，`import_knowledge` 节点创建知识点、切分 Chunk 并批量向量化，一起提交知识数据和任务完成状态。
 
 ### 写代码时注意
-- `update().returning(实体)` 返回列值元组而非 ORM 实例。领取任务用 `returning(Model.id)` + `db.get()`
-- 领取 source 时必须写 `parse_started_at`，否则 `reset_stale_sources` 的 `NULL < threshold` 恒为 NULL，卡死任务永不重置
-- `create_knowledge_point` 用 `flush()` 不 commit，整棵树一个事务，靠 flush 拿 `kp.id` 作子节点 `parent_id`
-- 失败路径先判 `retry_count`（`MAX_RETRY = 3`，定义在 `app/crud/task.py`），未超限退回 pending 而非直接终态
+- `create_knowledge_point` 使用 `flush()`，由 `import_knowledge` 节点统一提交事务。
+- 向量化失败时回滚本次知识数据，清理生成的文件并保留草稿，可重新确认原版本。
 - Alembic autogenerate 对 pgvector 有两个坑：不生成 `import pgvector.sqlalchemy`，也不生成 `CREATE EXTENSION vector`，需手工补
 
 ## 进度

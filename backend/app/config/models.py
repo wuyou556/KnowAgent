@@ -18,6 +18,7 @@ class EmbeddingSettings(ConfigBase):
     QWEN_API_KEY: str = ""
     QWEN_BASE_URL: str = ""
     QWEN_EMBEDDING_MODEL: str = "qwen3.7-text-embedding-flash"
+    QWEN_EMBEDDING_TIMEOUT_SECONDS: float = Field(default=30, gt=0)
 
 
 class VLMSettings(ConfigBase):

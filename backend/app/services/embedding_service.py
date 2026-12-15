@@ -1,6 +1,11 @@
-from app.config.models import get_embedding_settings
-from openai import AsyncOpenAI
 import math
+from asyncio import timeout
+from datetime import datetime, timezone
+
+from openai import AsyncOpenAI
+
+from app.config.models import get_embedding_settings
+from app.models.knowledge import KnowledgeChunk, KnowledgePoint
 
 
 class EmbeddingsService:
@@ -12,8 +17,8 @@ class EmbeddingsService:
         )
 
     @staticmethod
-    def build_embedding_texts(rows: list) -> list[dict]:
-        """Build the exact input for each (chunk, knowledge point) pair."""
+    def build_embedding_texts(rows: list[tuple[KnowledgeChunk, KnowledgePoint]]) -> list[dict]:
+        """按分块和所属知识点构造向量化输入。"""
         from app.services.chunk_service import embedding_text
 
         return [
@@ -58,7 +63,20 @@ class EmbeddingsService:
 
             embeddings.extend(vectors)
         return embeddings
-    
+
+    async def embed_chunks(self, rows: list[tuple[KnowledgeChunk, KnowledgePoint]]) -> None:
+        """向量化本次导入的分块，由调用方提交或回滚。"""
+        payloads = self.build_embedding_texts(rows)
+        async with timeout(self.settings.QWEN_EMBEDDING_TIMEOUT_SECONDS):
+            vectors = await self.embeddings_batch([payload["text"] for payload in payloads])
+        self._validate_batch(vectors, len(rows))
+
+        completed_at = datetime.now(timezone.utc)
+        for (chunk, _), vector in zip(rows, vectors, strict=True):
+            chunk.embedding = vector
+            chunk.embedding_model = self.settings.QWEN_EMBEDDING_MODEL
+            chunk.embedding_status = "completed"
+            chunk.embedding_completed_at = completed_at
 
     async def embed_query(self, query: str) -> list[float]:
         """将单条用户检索问题转换为向量。"""
@@ -76,13 +94,15 @@ class EmbeddingsService:
 
         vectors = await self.embeddings_batch(queries)
 
-        if len(vectors) != len(queries):
-            raise ValueError("Embedding API 返回的向量数量不一致")
-
-        for vector in vectors:
-            self._validate_embedding(vector)
-
+        self._validate_batch(vectors, len(queries))
         return vectors
+
+    @classmethod
+    def _validate_batch(cls, vectors: list[list[float]], expected: int) -> None:
+        if len(vectors) != expected:
+            raise ValueError("Embedding API 返回的向量数量不一致")
+        for vector in vectors:
+            cls._validate_embedding(vector)
 
     @staticmethod
     def _validate_embedding(vector: list[float]) -> None:

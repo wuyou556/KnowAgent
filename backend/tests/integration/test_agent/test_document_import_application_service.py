@@ -501,6 +501,7 @@ async def test_confirm_recovers_interrupted_legacy_import(setup_import, monkeypa
 @pytest.mark.postgres
 async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes_it(monkeypatch, tmp_path):
     import json
+    from asyncio import CancelledError, Event, create_task, wait_for
     from unittest.mock import AsyncMock
 
     from httpx import ASGITransport, AsyncClient
@@ -509,9 +510,10 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
     from app.agent.graph import build_graph
     from app.api.v1.auth import get_current_user
     from app.config.base import get_database_settings
+    from app.crud.knowledge_retrieval import query_similar_knowledge_chunks
     from app.main import allowed_origins, app
     from app.models.knowledge import Category, KnowledgeChunk, KnowledgePoint
-    from app.services import knowledge_service
+    from app.services import embedding_service, knowledge_service
     from app.tools.knowledge.import_tools import register_import_tools
     from app.tools.registry import ToolRegistry
     from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
@@ -545,6 +547,24 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
         monkeypatch.setattr(service_module, "SessionLocal", sessions)
         monkeypatch.setattr(graph_module, "get_storage_settings", settings)
         monkeypatch.setattr(knowledge_service, "get_storage_settings", settings)
+        retry_inputs = []
+        embedding_started = Event()
+
+        async def embed(texts):
+            retry_inputs.append(texts)
+            if len(retry_inputs) == 1:
+                embedding_started.set()
+                await Event().wait()
+            if len(retry_inputs) == 2:
+                raise TimeoutError("测试服务超时")
+            return [[0.125] * 1024 for _ in texts]
+
+        monkeypatch.setattr(embedding_service, "get_embedding_settings", lambda: SimpleNamespace(
+            QWEN_API_KEY="test-key", QWEN_BASE_URL="https://example.invalid",
+            QWEN_EMBEDDING_MODEL="test-model", QWEN_EMBEDDING_TIMEOUT_SECONDS=1,
+        ))
+        monkeypatch.setattr(embedding_service.EmbeddingsService, "embeddings_batch", AsyncMock(side_effect=embed))
+
         raw = "# 协程\n\n    async_code()\n\n````md\n```\n# 围栏里的标题\n```\n````\n\n2）索引原理\n\n索引正文\n\n## 运维片段\n\n运维正文\n"
         organize = AsyncMock(return_value={"points": [
             {"start_line": 1, "category": "existing", "category_id": str(category_id)},
@@ -594,7 +614,10 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
         lookup = json.loads(next(message.content for message in main_model.calls[1] if getattr(message, "tool_call_id", None) == "find"))
         assert len(lookup["items"]) == 1
         assert lookup["items"][0]["source_message_id"] == str(source.message_id)
-        assert set(lookup["items"][0]) == {"source_message_id", "filename", "size", "created_at", "can_import"}
+        assert set(lookup["items"][0]) == {
+            "source_message_id", "filename", "size", "created_at", "can_import",
+            "source_type", "message_preview", "original_available",
+        }
         organize.assert_awaited_once()
         payload = json.loads(organize.await_args.args[0][-1].content)
         assert payload["categories"] == [{"id": str(category_id), "title": "编程"}]
@@ -619,9 +642,37 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
             edited = await client.patch(task_path, json={"revision": 3, "markdown": draft})
             assert edited.status_code == 200
             assert edited.json()["draft"]["revision"] == 4
+            assert not retry_inputs
+            saved_paths = {path for path in tmp_path.rglob("*") if path.is_file()}
+            confirmation = create_task(DocumentImportApplicationService(import_graph, user_id, session_id).confirm(
+                UUID(draft_event["task_id"]), 4,
+            ))
+            await wait_for(embedding_started.wait(), timeout=2)
+            confirmation.cancel()
+            with pytest.raises(CancelledError):
+                await confirmation
+            cancel_status = await client.get(task_path)
+            assert cancel_status.json()["status"] == "awaiting_review"
+            assert {path for path in tmp_path.rglob("*") if path.is_file()} == saved_paths
+
+            failed = await client.post(f"{task_path}/confirm", json={"revision": 4})
+            assert failed.status_code == 200
+            assert failed.json()["draft"]["status"] == "failed"
+            assert failed.json()["draft"]["confirmed_revision"] is None
+            assert failed.json()["draft"]["markdown"] == draft
+            assert {path for path in tmp_path.rglob("*") if path.is_file()} == saved_paths
+            with sessions() as db:
+                assert db.query(Category).filter_by(user_id=user_id).count() == 1
+                assert db.query(KnowledgePoint).count() == db.query(KnowledgeChunk).count() == 0
+
             confirmed = await client.post(f"{task_path}/confirm", json={"revision": 4})
             assert confirmed.status_code == 200
             assert confirmed.json()["draft"]["status"] == "completed"
+            repeated = await client.post(f"{task_path}/confirm", json={"revision": 4})
+            assert repeated.json() == confirmed.json()
+            assert len(retry_inputs) == 3
+            assert retry_inputs[0] == retry_inputs[1] == retry_inputs[2]
+            assert any("数据库/索引原理" in text for text in retry_inputs[2])
 
         with sessions() as db:
             points = {point.title: point for point in db.query(KnowledgePoint).filter_by(user_id=user_id)}
@@ -631,7 +682,15 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
             assert points["运维片段"].full_title == "待定/运维片段"
             assert points["协程"].content.startswith("    async_code()\n")
             assert points["协程"].content_titles == []
-            assert db.query(KnowledgeChunk).filter_by(knowledge_point_id=points["协程"].id).count() >= 1
+            chunks = db.scalars(select(KnowledgeChunk)).all()
+            assert {chunk.knowledge_point_id for chunk in chunks} == {point.id for point in points.values()}
+            for chunk in chunks:
+                assert chunk.embedding_status == "completed"
+                assert chunk.embedding_model == "test-model"
+                assert chunk.embedding_completed_at is not None
+                assert list(chunk.embedding) == [0.125] * 1024
+            hits = query_similar_knowledge_chunks(db, [0.125] * 1024, user_id, top_k=len(chunks))
+            assert {hit[0].id for hit in hits} == {chunk.id for chunk in chunks}
             assert (tmp_path / points["协程"].object_key).read_text(encoding="utf-8") == points["协程"].content
     finally:
         test_engine.dispose()

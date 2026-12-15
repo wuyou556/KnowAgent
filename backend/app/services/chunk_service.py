@@ -1,4 +1,4 @@
-"""Split Markdown into internal chunks and enqueue vector generation."""
+"""将 Markdown 切分为供向量化和检索使用的分块。"""
 import hashlib
 from functools import lru_cache
 
@@ -31,7 +31,7 @@ def _decode(tokens: list[int]) -> str | None:
 
 
 def split_section(text: str, full_title: str, chapter_title: str) -> list[tuple[str, int]]:
-    """Split on valid UTF-8/token boundaries; include prefix in the 512-token budget."""
+    """在有效的 UTF-8 和 Token 边界切分，标题前缀计入 512 Token 预算。"""
     enc = tokenizer()
     tokens = enc.encode(text, disallowed_special=())
     if not tokens:
@@ -61,7 +61,7 @@ def split_section(text: str, full_title: str, chapter_title: str) -> list[tuple[
         if best is None:
             raise ValueError("标题路径或文本无法在 512 Token 限制下按 64 Token 重叠切分")
         if best < len(tokens):
-            # Prefer a semantic boundary near the maximum rather than a tiny chunk.
+            # 优先在接近长度上限的自然边界切分。
             nearby = [end for end in candidates if end >= start + (best - start) * 3 // 4]
             if nearby:
                 best = nearby[-1]
@@ -76,7 +76,7 @@ def split_section(text: str, full_title: str, chapter_title: str) -> list[tuple[
 
 
 def rebuild_knowledge_point_chunks(db: Session, knowledge_point_id) -> list[KnowledgeChunk]:
-    """Replace a point's chunks in the caller's transaction, without committing."""
+    """在调用方的事务中替换知识点的分块。"""
     point = db.get(KnowledgePoint, knowledge_point_id)
     if point is None:
         raise ValueError("知识点不存在")

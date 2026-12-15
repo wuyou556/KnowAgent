@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from asyncio import wait_for
+from asyncio import CancelledError, wait_for
 
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_core.exceptions import OutputParserException
@@ -21,6 +21,7 @@ from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.models.knowledge import Category
 from app.services.document_parsing.attachment import DocumentLimitError, attachment_source_type, upload_limit
 from app.services.document_parsing.markdown_text import remove_image_references
+from app.services.embedding_service import EmbeddingsService
 from app.services.knowledge_import_service import KnowledgeImportService, parse_draft_markdown
 from app.services.knowledge_service import LocalFileStorage
 from app.workflows.knowledge_import.organize_markdown import PLAN_PROMPT, MarkdownSource
@@ -216,22 +217,26 @@ def build_knowledge_import_graph(
             importer = None
             try:
                 importer = KnowledgeImportService(db, request.user_id)
-                importer.import_markdown(task.draft_markdown)
-                # 知识数据和任务完成状态共用事务，进程退出后仍可重新确认原版本。
+                chunk_rows = importer.import_markdown(task.draft_markdown)
+                if chunk_rows:
+                    await EmbeddingsService().embed_chunks(chunk_rows)
+                # 知识数据、向量和任务完成状态在同一事务中提交。
                 task.status = ImportSourceStatus.COMPLETED.value
                 task.confirmed_revision = task.draft_revision
                 task.error_code = None
                 task.error_message = None
                 db.commit()
-            except Exception as exc:
+            except (Exception, CancelledError) as exc:
                 db.rollback()
                 if importer is not None:
                     importer.cleanup()
+                if isinstance(exc, CancelledError):
+                    raise
                 if isinstance(exc, ConflictError):
                     error_code, error_message = exc.code, exc.message
                 else:
-                    logger.exception("知识导入失败：task_id=%s", request.task_id)
-                    error_code, error_message = "IMPORT_FAILED", "草稿入库失败，请修改后重试"
+                    logger.error("知识导入失败：任务=%s，异常类型=%s", request.task_id, type(exc).__name__)
+                    error_code, error_message = "IMPORT_FAILED", "草稿入库失败，请稍后重新确认"
                 failed = _get_task(db, request, for_update=True)
                 if failed is not None:
                     failed.status = ImportSourceStatus.FAILED.value
