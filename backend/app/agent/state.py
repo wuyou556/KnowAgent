@@ -10,6 +10,7 @@ class AgentState(MessagesState):
     final_response: NotRequired[str]
     error_info: NotRequired[str]
     error_code: NotRequired[str]
+    summarize_conversation: NotRequired[bool]
     # validate 写入、tools 消费后清空的临时字段
     pending_tool_calls: NotRequired[list[ToolCall]]
     rejected_tool_messages: NotRequired[list[ToolMessage]]

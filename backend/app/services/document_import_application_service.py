@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
 from app.crud.agent import acquire_agent_session_lock, get_agent_session, iter_agent_attachments
+from app.crud.conversation_summary import get_summary_proposal
 from app.database import SessionLocal
 from app.exceptions import ConflictError, KnowAgentError, NotFoundError
 from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
@@ -181,6 +182,61 @@ class DocumentImportApplicationService:
             logger.exception("启动文档导入工作流失败：task_id=%s", task_id)
             raise RuntimeError(_UNAVAILABLE) from None
 
+    async def start_from_summary(self, proposal_id: UUID) -> DocumentImportTaskResponse:
+        """仅由用户的显式请求启动，并将草稿绑定到原总结消息。"""
+        with SessionLocal() as guard:
+            self._guard_session(guard)
+            with SessionLocal() as db:
+                proposal = get_summary_proposal(db, self.user_id, self.session_id, proposal_id, lock=True)
+                if proposal is None:
+                    raise NotFoundError("会话总结提议不存在")
+                task = db.scalar(select(DocumentImportTask).where(DocumentImportTask.summary_proposal_id == proposal.id))
+                existing = task is not None
+                if task is not None and (task.draft_revision is not None or task.status == ImportSourceStatus.CANCELLED):
+                    return self._task_response(task)
+                if task is None:
+                    task = DocumentImportTask(
+                        id=uuid4(), session_id=self.session_id, source_message_id=proposal.request_message_id,
+                        summary_proposal_id=proposal.id, display_message_id=proposal.summary_message_id,
+                        status=ImportSourceStatus.PARSING.value,
+                    )
+                    db.add(task)
+                task_id = task.id
+                if guard.get_bind().dialect.name == "postgresql" and not guard.scalar(
+                    select(func.pg_try_advisory_xact_lock(_task_lock_key(task_id)))
+                ):
+                    raise ConflictError("知识草稿正在生成，请稍后重试")
+                if existing:
+                    db.refresh(task)
+                    if task.draft_revision is not None or task.status == ImportSourceStatus.CANCELLED:
+                        return self._task_response(task)
+                task.status = ImportSourceStatus.PARSING.value
+                task.error_code = task.error_message = None
+                request = self._workflow_input(task, ImportSourceType.CONVERSATION)
+                db.commit()
+
+            config = self._workflow_config(task_id)
+            try:
+                if existing:
+                    # 生成失败或者进程中断后，从冻结的提议重跑原任务。
+                    await self.graph.checkpointer.adelete_thread(config["configurable"]["thread_id"])
+                result = await self.graph.ainvoke({"input": request}, config=config)
+                response = await self.get(task_id)
+                if response.status == ImportSourceStatus.FAILED or (
+                    response.status == ImportSourceStatus.AWAITING_REVIEW and result.get("__interrupt__")
+                ):
+                    return response
+                raise RuntimeError("会话导入工作流未返回预期结果")
+            except (Exception, CancelledError) as exc:
+                self._mark_failed(task_id, ImportSourceStatus.PARSING)
+                if isinstance(exc, CancelledError):
+                    raise
+                logger.error("启动会话导入工作流失败：任务=%s，异常类型=%s", task_id, type(exc).__name__)
+                response = await self.get(task_id)
+                if response.draft is not None or response.status == ImportSourceStatus.FAILED:
+                    return response
+                raise RuntimeError("会话草稿暂时无法生成，请稍后重试") from None
+
     async def get(self, task_id: UUID) -> DocumentImportTaskResponse:
         with SessionLocal() as db:
             return self._task_response(self._load_task(db, task_id))
@@ -227,6 +283,8 @@ class DocumentImportApplicationService:
             if feedback.action == "retry":
                 if task.status != ImportSourceStatus.FAILED or task.draft_revision is not None:
                     raise ConflictError("当前任务状态不允许重新解析")
+                if task.summary_proposal_id is not None:
+                    raise ConflictError("请从原会话总结重新生成知识草稿")
                 attachment = self._task_attachment(db, task)
                 if attachment is None or attachment.get("purged"):
                     raise ConflictError("原件已不可用于重试，请重新上传")
@@ -292,6 +350,8 @@ class DocumentImportApplicationService:
 
     @staticmethod
     def _task_attachment(db, task: DocumentImportTask) -> dict | None:
+        if task.source_attachment_id is None:
+            return None
         message = db.get(AgentMessage, task.source_message_id)
         if message is None:
             return None
@@ -314,7 +374,8 @@ class DocumentImportApplicationService:
             user_id=self.user_id,
             session_id=self.session_id,
             source_message_id=task.source_message_id,
-            source_type=kind or ImportSourceType.MARKDOWN,
+            source_type=ImportSourceType.CONVERSATION if task.summary_proposal_id else (kind or ImportSourceType.MARKDOWN),
+            summary_proposal_id=task.summary_proposal_id,
             source_attachment_id=task.source_attachment_id,
             task_id=task.id,
         ).model_dump(mode="json")

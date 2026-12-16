@@ -52,12 +52,14 @@ def make_get_user_context_tool() -> ToolSpec:
         name="get_user_context",
         description=(
             f"获取用户习惯记忆摘要，按类别分组，最多返回 {MAX_CONTEXT_SUMMARIES} 条；"
-            "只返回摘要，不读取完整记忆内容。"
+            "只返回摘要，不读取完整记忆内容。仅在回答明确涉及用户个性化偏好且摘要确有帮助时调用；常规知识问答不要读取。"
         ),
         args_schema=NoArgs,
         executor=get_user_context,
         permission=ToolPermission.READ,
         requires_context=True,
+        timeout=10,
+        retryable=False,
         display_name="获取用户习惯摘要",
     )
 
@@ -72,12 +74,14 @@ def make_get_user_context_category_tool() -> ToolSpec:
         name="get_user_context_category",
         description=(
             f"按分类获取用户习惯记忆摘要，最多返回 {MAX_CATEGORY_SUMMARIES} 条；"
-            "只返回摘要，不读取完整记忆内容。"
+            "只返回摘要，不读取完整记忆内容。仅在回答明确涉及用户个性化偏好且摘要确有帮助时调用；常规知识问答不要读取。"
         ),
         args_schema=CategoryArgs,
         executor=get_user_context_category,
         permission=ToolPermission.READ,
         requires_context=True,
+        timeout=10,
+        retryable=False,
         display_name="按分类获取用户习惯摘要",
     )
 

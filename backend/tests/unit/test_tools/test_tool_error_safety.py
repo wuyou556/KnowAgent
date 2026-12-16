@@ -124,7 +124,7 @@ def test_知识和记忆工具均可注册():
     register_knowledge_tools(registry)
     register_user_memory_tools(registry)
     assert set(registry.names()) == {
-        "get_knowledge_content", "get_knowledge_outline", "search_knowledge_points", "retrieve_knowledge",
+        "get_knowledge_content", "get_knowledge_outline", "list_knowledge_outline", "search_knowledge_points", "retrieve_knowledge",
         "get_user_context", "get_user_context_category",
     }
 

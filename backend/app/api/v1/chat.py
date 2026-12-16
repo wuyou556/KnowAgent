@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
 _PUBLIC_EVENTS = frozenset({
     "agent_started", "message_delta", "tool_started", "tool_completed",
-    "draft_ready", "agent_completed", "agent_error",
+    "draft_ready", "summary_proposal", "agent_completed", "agent_error",
 })
 
 
@@ -154,6 +154,11 @@ def get_document_import_service(
     if graph is None:
         raise RuntimeError("文档导入工作流尚未初始化")
     return DocumentImportApplicationService(graph, user.id, session_id)
+
+
+@router.post("/sessions/{session_id}/summary-proposals/{proposal_id}/draft", response_model=DocumentImportTaskResponse)
+async def generate_summary_draft(proposal_id: UUID, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    return await service.start_from_summary(proposal_id)
 
 
 @router.get("/sessions/{session_id}/import-tasks/{task_id}", response_model=DocumentImportTaskResponse)
@@ -357,6 +362,8 @@ def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
         return {"message_id": str(data["message_id"])}
     if event == "message_delta":
         return {"content": str(data.get("content", ""))}
+    if event == "summary_proposal":
+        return {key: str(data[key]) for key in ("proposal_id", "message_id")}
     if event == "draft_ready":
         return {
             key: data[key]

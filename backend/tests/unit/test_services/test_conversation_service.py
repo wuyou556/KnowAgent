@@ -221,7 +221,7 @@ async def _collect(events):
 
 
 def _events(values):
-    async def generator(*args):
+    async def generator(*args, **kwargs):
         for value in values:
             yield value
     return generator

@@ -1,6 +1,12 @@
 """由服务端构造的单次智能体运行上下文。"""
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from uuid import UUID
+
+
+if TYPE_CHECKING:
+    from app.crud.conversation_summary import SummaryBatch
 
 
 ATTACHMENT_INLINE_LIMIT = 20 * 1024
@@ -21,5 +27,6 @@ class AgentContext:
     attachment_text: str | None = None
     attachment_image_url: str | None = field(default=None, repr=False)
     attachment_pdf_id: str | None = field(default=None, repr=False)
+    load_summary_batch: Callable[[], "SummaryBatch"] | None = field(default=None, repr=False)
     history_pdf_files: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     history_image_urls: dict[str, str] = field(default_factory=dict, repr=False)

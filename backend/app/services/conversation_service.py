@@ -23,8 +23,9 @@ from app.crud.agent import (
     list_agent_sessions_page,
     touch_agent_session,
 )
+from app.crud.conversation_summary import load_summary_batch
 from app.exceptions import ConflictError, NotFoundError
-from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
+from app.models.agent import AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
 from app.schemas.chat import (
     AgentSessionListItem,
     AgentSessionListResponse,
@@ -32,6 +33,7 @@ from app.schemas.chat import (
     HistoryResponse,
     MessageAttachment,
     MessageDraft,
+    SummaryProposal,
     SessionResponse,
 )
 from app.services.chat_image import (
@@ -341,11 +343,24 @@ class ConversationService:
     async def _stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
         if prepared.replay_response is not None:
             yield {"type": "agent_started", "message_id": str(prepared.message_id) if prepared.message_id else None}
+            assistant = next((item for item in get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
+                              if item.role == "assistant"), None)
+            if assistant is not None and getattr(assistant, "is_summary_turn", False):
+                proposal_id = self.db.scalar(select(ConversationSummaryProposal.id).where(
+                    ConversationSummaryProposal.session_id == prepared.session_id,
+                    ConversationSummaryProposal.summary_message_id == assistant.id,
+                ))
+                if proposal_id is not None:
+                    yield self._summary_event(assistant.id, proposal_id)
             yield {"type": "agent_completed", "final_response": prepared.replay_response}
             return
 
+        def summary_loader():
+            return load_summary_batch(self.db, self.user_id, prepared.session_id, prepared.message_id)
+
+        summary_options = {"summary_loader": summary_loader} if prepared.message_id is not None else {}
         if prepared.attachment is None:
-            events = stream_agent(graph, str(prepared.session_id), prepared.message, self.user_id)
+            events = stream_agent(graph, str(prepared.session_id), prepared.message, self.user_id, **summary_options)
         else:
             events = stream_agent(
                 graph,
@@ -353,13 +368,18 @@ class ConversationService:
                 prepared.message,
                 self.user_id,
                 attachment=prepared.attachment,
+                **summary_options,
                 **({"retry_pdf": True} if prepared.retry_pdf else {}),
             )
         draft_data: dict | None = None
+        summary_batch: dict | None = None
         async with aclosing(events) as stream:
             async for event in stream:
                 if event.get("type") == "agent_started" and prepared.message_id:
                     event = event | {"message_id": str(prepared.message_id)}
+                if event.get("type") == "summary_batch":
+                    summary_batch = event
+                    continue
                 if event.get("type") == "draft_ready":
                     draft_data = event
                     continue
@@ -391,6 +411,20 @@ class ConversationService:
                             raise ValueError("导入任务不存在")
                         task.display_message_id = assistant_message.id
                     session = get_agent_session(self.db, prepared.session_id, self.user_id)
+                    proposal_id = None
+                    if summary_batch is not None:
+                        request_message = self.db.get(AgentMessage, prepared.message_id)
+                        if session is None or request_message is None or request_message.session_id != session.id:
+                            raise RuntimeError("总结请求消息不存在")
+                        request_message.is_summary_turn = assistant_message.is_summary_turn = True
+                        if summary_batch["message_ids"] and summary_batch["cursor_id"]:
+                            proposal_id = uuid4()
+                            self.db.add(ConversationSummaryProposal(
+                                id=proposal_id, session_id=session.id, request_message_id=request_message.id,
+                                summary_message_id=assistant_message.id, message_ids=summary_batch["message_ids"],
+                            ))
+                            session.summary_cursor_id = UUID(summary_batch["cursor_id"])
+                    assistant_id = assistant_message.id if proposal_id is not None else None
                     if session is not None:
                         touch_agent_session(self.db, session)
                     self.db.commit()
@@ -408,6 +442,8 @@ class ConversationService:
                     }
                     return
 
+                if proposal_id is not None:
+                    yield self._summary_event(assistant_id, proposal_id)
                 if draft_data is not None:
                     saved = get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
                     assistant = next((item for item in saved if item.role == "assistant"), None)
@@ -422,6 +458,10 @@ class ConversationService:
                         }
                 yield event
 
+    @staticmethod
+    def _summary_event(message_id: UUID, proposal_id: UUID) -> dict:
+        return {"type": "summary_proposal", "proposal_id": str(proposal_id), "message_id": str(message_id)}
+
     def get_history(self, session_id: UUID, limit: int = 30, before_id: UUID | None = None) -> HistoryResponse:
         session = get_agent_session(self.db, session_id, self.user_id)
         if session is None:
@@ -429,6 +469,13 @@ class ConversationService:
         message_block = list_agent_messages(self.db, session_id, limit, before_id)
         rows = message_block.get("items", [])
         task_map = self._history_drafts(session_id, rows)
+        assistant_ids = [item.id for item in rows if item.role == "assistant" and getattr(item, "is_summary_turn", False)]
+        proposals = dict(self.db.execute(select(
+            ConversationSummaryProposal.summary_message_id, ConversationSummaryProposal.id,
+        ).where(
+            ConversationSummaryProposal.session_id == session_id,
+            ConversationSummaryProposal.summary_message_id.in_(assistant_ids),
+        )).all()) if assistant_ids else {}
         return HistoryResponse(
             session_id=session.id,
             title=session.title,
@@ -436,7 +483,7 @@ class ConversationService:
             next_cursor=message_block.get("next_cursor"),
             created_at=session.created_at,
             updated_at=session.updated_at,
-            messages=[self._history_message(item, task_map.get(item.id)) for item in rows],
+            messages=[self._history_message(item, task_map.get(item.id), proposals.get(item.id)) for item in rows],
         )
 
     def _history_drafts(self, session_id: UUID, rows: list) -> dict:
@@ -463,7 +510,9 @@ class ConversationService:
         )
 
     @staticmethod
-    def _history_message(message: AgentMessage, task: DocumentImportTask | None = None) -> HistoryMessage:
+    def _history_message(
+        message: AgentMessage, task: DocumentImportTask | None = None, proposal_id: UUID | None = None,
+    ) -> HistoryMessage:
         attachment = None
         items = getattr(message, "attachments", None) or []
         attachment_name = items[0].get("filename") if items else None
@@ -495,6 +544,7 @@ class ConversationService:
             created_at=message.created_at,
             attachment=attachment,
             draft=draft,
+            summary_proposal=SummaryProposal(proposal_id=proposal_id) if proposal_id else None,
         )
 
     @staticmethod

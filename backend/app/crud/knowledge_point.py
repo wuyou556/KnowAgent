@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -35,6 +35,22 @@ def create_knowledge_point(
     db.add(kp)
     db.flush()
     return kp
+
+
+def list_recent_knowledge_points(db: Session, user_id: UUID, *, limit: int, days: int | None = None):
+    """按创建时间倒序列出当前用户最近创建的知识点。"""
+    stmt = (
+        select(KnowledgePoint.id, KnowledgePoint.title, KnowledgePoint.full_title,
+               Category.id.label("category_id"), Category.title.label("category_title"),
+               KnowledgePoint.created_at, KnowledgePoint.updated_at)
+        .join(Category, Category.id == KnowledgePoint.category_id)
+        .where(KnowledgePoint.user_id == user_id, Category.user_id == user_id)
+        .order_by(KnowledgePoint.created_at.desc(), KnowledgePoint.id.desc())
+        .limit(limit)
+    )
+    if days is not None:
+        stmt = stmt.where(KnowledgePoint.created_at >= datetime.now(timezone.utc) - timedelta(days=days))
+    return db.execute(stmt).all()
 
 
 def get_knowledge_point_by_id(db: Session, kp_id: UUID, user_id: UUID) -> Optional[KnowledgePoint]:

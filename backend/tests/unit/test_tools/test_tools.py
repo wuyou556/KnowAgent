@@ -283,3 +283,25 @@ def test_build_graph_without_registry_still_runs():
     ))
     assert result["final_response"] == "直接回答"
 
+
+
+def test_task_tool_is_rejected_when_requested_with_another_tool():
+    calls = []
+    registry = ToolRegistry()
+    registry.register(_spec("read", lambda args: calls.append("read") or "结果"))
+    registry.register(_spec("task", lambda args: calls.append("task") or "完成", permission=ToolPermission.TASK))
+    llm = make_llm([
+        AIMessage(content="", tool_calls=[
+            {"name": "task", "args": {"text": "启动"}, "id": "task-call"},
+            {"name": "read", "args": {"text": "读取"}, "id": "read-call"},
+        ]),
+        AIMessage(content="请确认后重新尝试。"),
+    ])
+    state = _run(build_graph(llm, registry).ainvoke({
+        "messages": [HumanMessage("执行任务并同时读取")], "session_id": "task-isolation",
+    }))
+    results = {message.name: message for message in state["messages"] if isinstance(message, ToolMessage)}
+    assert set(results) == {"task", "read"}
+    assert all(message.status == "error" for message in results.values())
+    assert all("必须单独调用" in message.content for message in results.values())
+    assert calls == []

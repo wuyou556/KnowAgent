@@ -65,8 +65,12 @@
                 <div v-for="tool in message.tools" :key="tool.id" class="agent-tool"><span class="agent-tool__icon"><AppIcon name="spark" :size="18" /></span><span>{{ tool.name }}</span><span :class="['agent-tool__state', `agent-tool__state--${tool.status}`]">{{ tool.status === 'running' ? '进行中' : tool.status === 'success' ? '已完成' : '执行失败' }}</span></div>
               </div>
               <div v-if="message.content" class="agent-markdown" @click="copyCode" v-html="renderMarkdown(message.content)"></div>
-              <section v-if="message.draft" class="message-draft-card" aria-label="文档解析草稿">
-                <header><strong>文档结构草稿</strong><span>版本 {{ message.draft.revision }} · {{ message.draft.status === 'awaiting_review' ? '待检查' : message.draft.status }}</span></header>
+              <section v-if="message.summary_proposal && !message.draft" class="message-draft-card" aria-label="生成会话知识草稿">
+                <button type="button" :disabled="!!savingDraftId || message.status !== 'complete'" @click="generateMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在生成…' : message.summaryError ? '重试生成知识草稿' : '生成知识草稿' }}</button>
+                <p v-if="message.summaryError" role="alert">{{ message.summaryError }}</p>
+              </section>
+              <section v-if="message.draft" class="message-draft-card" :aria-label="message.summary_proposal ? '会话知识草稿' : '文档解析草稿'">
+                <header><strong>{{ message.summary_proposal ? '会话知识草稿' : '文档结构草稿' }}</strong><span>版本 {{ message.draft.revision }} · {{ message.draft.status === 'awaiting_review' ? '待检查' : message.draft.status }}</span></header>
                 <textarea v-model="message.draft.markdown" aria-label="编辑 Markdown 草稿" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id"></textarea>
                 <p v-if="message.draft.error" role="alert">{{ message.draft.error }}</p>
                 <div class="message-draft-card__actions"><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="saveMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在保存…' : '保存草稿' }}</button><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="confirmMessageDraft(message)">确认入库</button></div>
@@ -102,7 +106,7 @@ import { auth } from '../features/auth/session'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '../components/common/AppIcon.vue'
 import AppNav from '../components/navigation/AppNav.vue'
-import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft } from '../api/agent'
+import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
 import type { AgentSessionListItem, ChatMessage } from '../features/agent/types'
@@ -328,6 +332,18 @@ async function retryTurn(index: number) {
   const user = messages.value[index - 1]
   if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return
   await runTurn(answer, user.content, answer.turn_id, answer.retryPdf)
+}
+async function generateMessageDraft(message: ChatMessage) {
+  if (!message.message_id || !message.summary_proposal || savingDraftId.value || message.draft) return
+  const activeSession = sessionId.value
+  savingDraftId.value = message.message_id
+  message.summaryError = undefined
+  try {
+    const result = await generateSummaryDraft(activeSession, message.summary_proposal.proposal_id)
+    if (!disposed && activeSession === sessionId.value) message.draft = result
+  } catch (error) {
+    if (!disposed && activeSession === sessionId.value) message.summaryError = error instanceof Error ? error.message : '会话草稿生成失败，请重试。'
+  } finally { savingDraftId.value = null }
 }
 async function confirmMessageDraft(message: ChatMessage) {
   if (!message.message_id || !message.draft || savingDraftId.value) return

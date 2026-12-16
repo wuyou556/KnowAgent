@@ -69,6 +69,10 @@ class MessageImagePart(BaseModel):
     attachment_id: UUID
 
 
+class SummaryProposal(BaseModel):
+    proposal_id: UUID
+
+
 class HistoryMessage(BaseModel):
     message_id: UUID
     turn_id: UUID
@@ -78,6 +82,7 @@ class HistoryMessage(BaseModel):
     created_at: datetime
     attachment: MessageAttachment | None = None
     draft: MessageDraft | None = None
+    summary_proposal: SummaryProposal | None = None
 
 
 class HistoryResponse(BaseModel):

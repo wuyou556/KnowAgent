@@ -21,6 +21,8 @@ async def stream_agent(
     user_id: UUID | None = None,
     attachment=None,
     retry_pdf: bool = False,
+    *,
+    summary_loader=None,
 ) -> AsyncIterator[dict]:
     """执行一轮 Agent，把 LangGraph 流事件转换成前端可消费的统一事件。"""
     yield {"type": "agent_started"}
@@ -55,6 +57,7 @@ async def stream_agent(
         attachment_text=getattr(attachment, "model_text", None),
         attachment_image_url=image_url,
         attachment_pdf_id=pdf_id,
+        load_summary_batch=summary_loader,
     )
 
     terminal_event = None

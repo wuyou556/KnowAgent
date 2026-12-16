@@ -9,6 +9,7 @@ class ImportSourceType(StrEnum):
     MARKDOWN = "markdown"
     IMAGE = "image"
     PDF = "pdf"
+    CONVERSATION = "conversation"
 
 class ImportSourceStatus(StrEnum):
     PENDING = "pending"
@@ -35,7 +36,17 @@ class KnowledgeImportInput(BaseModel):
     source_message_id: UUID
     source_type: ImportSourceType
     source_attachment_id: UUID | None = None
+    summary_proposal_id: UUID | None = None
     task_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if self.source_type == ImportSourceType.CONVERSATION:
+            if self.summary_proposal_id is None or self.source_attachment_id is not None or self.task_id is None:
+                raise ValueError("会话导入需要总结提议和任务，不接受附件")
+        elif self.summary_proposal_id is not None:
+            raise ValueError("附件导入不接受总结提议")
+        return self
 
 
 class ImportFeedback(BaseModel):

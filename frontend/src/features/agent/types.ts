@@ -3,6 +3,7 @@ export type AgentEvent =
   | { type: 'message_delta'; data: { content: string } }
   | { type: 'tool_started'; data: { tool: string; call_id: string } }
   | { type: 'tool_completed'; data: { tool: string; call_id: string; ok: boolean } }
+  | { type: 'summary_proposal'; data: { proposal_id: string; message_id: string } }
   | { type: 'draft_ready'; data: { task_id?: string; message_id?: string; revision?: number; status?: string; draft_markdown?: string } }
   | { type: 'agent_completed'; data: { final_response: string } }
   | { type: 'agent_error'; data: { code: string; message: string } }
@@ -13,7 +14,8 @@ export interface AgentSessionListResponse { items: AgentSessionListItem[]; total
 export interface MessageAttachment { filename: string; size: number }
 export interface MessageDraft { task_id: string; markdown: string; revision: number; status: 'awaiting_review' | 'importing' | 'completed' | 'failed' | 'cancelled'; error: string | null; confirmed_revision: number | null }
 export type MessageContentPart = { type: 'text'; text: string } | { type: 'image'; attachment_id: string }
-export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null }
+export interface SummaryProposal { proposal_id: string }
+export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null; summary_proposal?: SummaryProposal | null }
 export interface HistoryResponse extends AgentSession { messages: HistoryMessage[]; has_more: boolean; next_cursor: string | null }
 export interface ToolState { id: string; name: string; status: 'running' | 'success' | 'failed' }
-export interface ChatMessage { role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; uploadedImage?: boolean; message_id?: string; turn_id?: string; created_at?: string; attachment?: MessageAttachment | null; draft?: MessageDraft | null; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string; retryPdf?: File }
+export interface ChatMessage { role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; uploadedImage?: boolean; message_id?: string; turn_id?: string; created_at?: string; attachment?: MessageAttachment | null; draft?: MessageDraft | null; summary_proposal?: SummaryProposal | null; summaryError?: string; status?: 'running' | 'complete' | 'failed'; tools?: ToolState[]; error?: string; errorCode?: string; retryPdf?: File }

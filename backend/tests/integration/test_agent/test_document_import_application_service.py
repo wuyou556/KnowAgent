@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
+from app.models.agent import AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
 from app.models.auth import User
 from app.services.document_import_application_service import DocumentImportApplicationService
 from app.services.conversation_service import AttachmentData, ConversationService, PreparedTurn
@@ -27,7 +27,7 @@ import app.services.document_import_application_service as service_module
 @pytest.fixture
 def setup_import(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine, tables=[User.__table__, AgentSession.__table__, AgentMessage.__table__, DocumentImportTask.__table__])
+    Base.metadata.create_all(engine, tables=[User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__])
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE categories (id UUID PRIMARY KEY, user_id UUID NOT NULL, title VARCHAR NOT NULL, created_at DATETIME, updated_at DATETIME)"))
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
@@ -528,7 +528,7 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
     test_engine = create_engine(get_database_settings().DATABASE_URL, connect_args={"options": f"-c search_path={schema},public"})
     try:
         Base.metadata.create_all(test_engine, tables=[
-            User.__table__, AgentSession.__table__, AgentMessage.__table__, DocumentImportTask.__table__,
+            User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__,
             Category.__table__, KnowledgePoint.__table__, KnowledgeChunk.__table__,
         ], checkfirst=False)
         sessions = sessionmaker(bind=test_engine, expire_on_commit=False)

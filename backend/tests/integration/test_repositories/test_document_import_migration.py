@@ -23,6 +23,11 @@ def test_migrate_legacy_attachments_and_drafts():
     )
     image_migration = importlib.util.module_from_spec(image_spec)
     image_spec.loader.exec_module(image_migration)
+    summary_spec = importlib.util.spec_from_file_location(
+        "conversation_summary_migration", path.with_name("20261216_1200_conversation_summary.py"),
+    )
+    summary_migration = importlib.util.module_from_spec(summary_spec)
+    summary_spec.loader.exec_module(summary_migration)
     try:
         with engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
@@ -69,6 +74,23 @@ def test_migrate_legacy_attachments_and_drafts():
                 image_migration.upgrade()
             assert connection.execute(text("SELECT COUNT(*) FROM agent_messages WHERE content_parts IS NULL")).scalar_one() == 3
             assert connection.execute(text("SELECT deleting FROM agent_sessions")).scalar_one() is False
+            with Operations.context(MigrationContext.configure(connection)):
+                summary_migration.upgrade()
+            assert connection.execute(text("SELECT summary_cursor_id FROM agent_sessions")).scalar_one() is None
+            assert not connection.execute(text("SELECT bool_or(is_summary_turn) FROM agent_messages")).scalar_one()
+            proposal_id, new_task_id = uuid4(), uuid4()
+            connection.execute(text("""
+                INSERT INTO conversation_summary_proposals (id, session_id, request_message_id, summary_message_id, message_ids)
+                VALUES (:proposal, :session, :source, :display, jsonb_build_array(CAST(:source AS uuid)))
+            """), {"proposal": proposal_id, "session": sid, "source": source, "display": display})
+            connection.execute(text("""
+                INSERT INTO document_import_tasks (id, session_id, source_message_id, summary_proposal_id, status, created_at, updated_at)
+                VALUES (:task, :session, :source, :proposal, 'parsing', now(), now())
+            """), {"task": new_task_id, "proposal": proposal_id, "session": sid, "source": source})
+            assert connection.execute(text("SELECT count(*) FROM document_import_tasks")).scalar_one() == 2
+            with Operations.context(MigrationContext.configure(connection)):
+                summary_migration.downgrade()
+            assert connection.execute(text("SELECT count(*) FROM document_import_tasks")).scalar_one() == 1
     finally:
         with engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))

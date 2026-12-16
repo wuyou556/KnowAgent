@@ -1,5 +1,6 @@
 """供 Agent 查询当前会话附件并启动知识导入。"""
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,14 +17,13 @@ from app.services.document_import_application_service import DocumentImportAppli
 from app.services.knowledge_service import LocalFileStorage
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolImage, ToolPdf, ToolPermission, ToolSpec
-from app.workflows.knowledge_import.schemas.common import ImportSourceType
 
 
 class ListImportAttachmentsArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     filename: str | None = Field(default=None, max_length=255, description="按文件名关键词筛选，留空时列出最近的附件。")
-    source_type: ImportSourceType | None = Field(default=None, description="按附件类型筛选，查找历史图片或 PDF 时分别使用 image 或 pdf。")
+    source_type: Literal["markdown", "image", "pdf"] | None = Field(default=None, description="按附件类型筛选；仅允许 markdown、image 或 pdf。")
     page: int | None = Field(default=None, ge=1, description="可选页码。查找全部图片或 PDF 时留空，其他查询默认第一页。")
 
 
@@ -96,6 +96,8 @@ def register_import_tools(registry: ToolRegistry):
         executor=list_import_attachments,
         requires_context=True,
         permission=ToolPermission.READ,
+        timeout=10,
+        retryable=False,
         display_name="查找会话附件",
     ))
     registry.register(ToolSpec(
@@ -108,6 +110,8 @@ def register_import_tools(registry: ToolRegistry):
         executor=read_chat_image,
         requires_context=True,
         permission=ToolPermission.READ,
+        timeout=40,
+        retryable=False,
         display_name="查看会话图片",
     ))
     registry.register(ToolSpec(
@@ -121,6 +125,7 @@ def register_import_tools(registry: ToolRegistry):
         requires_context=True,
         permission=ToolPermission.READ,
         timeout=get_chat_model_settings().DEEPSEEK_PDF_TIMEOUT_SECONDS * 2 + 10,
+        retryable=False,
         display_name="查看会话 PDF",
     ))
     registry.register(ToolSpec(
@@ -136,4 +141,5 @@ def register_import_tools(registry: ToolRegistry):
         permission=ToolPermission.TASK,
         display_name="整理文档草稿",
         timeout=get_document_import_settings().DOCUMENT_IMPORT_TOOL_TIMEOUT_SECONDS,
+        retryable=False,
     ))

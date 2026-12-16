@@ -12,6 +12,10 @@ export function applyAgentEvent(message: ChatMessage, event: AgentEvent): void {
     if (tool) tool.status = event.data.ok ? 'success' : 'failed'
     else tools.push({ id: event.data.call_id, name: event.data.tool, status: event.data.ok ? 'success' : 'failed' })
   }
+  if (event.type === 'summary_proposal') {
+    message.message_id = event.data.message_id
+    message.summary_proposal = { proposal_id: event.data.proposal_id }
+  }
   if (event.type === 'draft_ready') {
     const statuses = ['awaiting_review', 'importing', 'completed', 'failed', 'cancelled'] as const
     const status = statuses.includes(event.data.status as (typeof statuses)[number]) ? event.data.status as (typeof statuses)[number] : 'awaiting_review'

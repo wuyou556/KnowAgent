@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createAgentSession, getAgentHistory, streamAgentChat } from './agent'
+import { createAgentSession, generateSummaryDraft, getAgentHistory, streamAgentChat } from './agent'
 import { applyAgentEvent } from '../features/agent/events'
 import type { AgentEvent, ChatMessage } from '../features/agent/types'
 
@@ -25,6 +25,23 @@ describe('agent API', () => {
     await streamAgentChat('abc', 'turn-1', '问题', (event: AgentEvent) => applyAgentEvent(answer, event))
     expect(answer).toMatchObject({ content: '你好', status: 'complete', tools: [{ id: '1', status: 'failed' }] })
     expect(vi.mocked(fetch).mock.calls[0]?.[1]).toMatchObject({ method: 'POST', body: JSON.stringify({ session_id: 'abc', turn_id: 'turn-1', message: '问题' }) })
+  })
+  it('shows a summary proposal without generating a draft until explicitly requested', async () => {
+    const frames = 'event: summary_proposal\ndata: {"proposal_id":"p/1","message_id":"m1"}\n\nevent: agent_completed\ndata: {"final_response":"会话总结"}\n\n'
+    const draft = { task_id: 't1', markdown: '# 分类\n\n## 知识点', revision: 1, status: 'awaiting_review', error: null, confirmed_revision: null }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(streamResponse(frames)).mockResolvedValueOnce(new Response(JSON.stringify({ draft }))))
+    const answer: ChatMessage = { role: 'assistant', content: '', status: 'running' }
+    await streamAgentChat('s1', 'turn-1', '总结一下', (event) => applyAgentEvent(answer, event))
+    expect(answer).toMatchObject({ message_id: 'm1', summary_proposal: { proposal_id: 'p/1' }, status: 'complete' })
+    expect(answer.draft).toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(await generateSummaryDraft('s1', 'p/1')).toEqual(draft)
+    expect(vi.mocked(fetch).mock.calls[1]?.[0]).toContain('/summary-proposals/p%2F1/draft')
+    expect(vi.mocked(fetch).mock.calls[1]?.[1]?.method).toBe('POST')
+  })
+  it('shows a draft-generation failure without treating it as a saved draft', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ draft: null, status: 'failed', error: '请从原总结重试' }))))
+    await expect(generateSummaryDraft('s1', 'p1')).rejects.toThrow('请从原总结重试')
   })
   it('retains partial text on agent failure', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamResponse('event: message_delta\ndata: {"content":"部分"}\n\nevent: agent_error\ndata: {"code":"AGENT_ERROR","message":"失败"}\n\n', 7)))

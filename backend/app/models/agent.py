@@ -28,6 +28,7 @@ class AgentSession(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(200), nullable=True)
+    summary_cursor_id = Column(UUID(as_uuid=True), nullable=True)
     deleting = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
@@ -49,6 +50,7 @@ class AgentMessage(Base):
     role = Column(String(20), nullable=False)
     # 普通聊天文本；草稿正文单独保存，不应直接作为模型消息输入。
     content = Column(Text, nullable=False)
+    is_summary_turn = Column(Boolean, nullable=False, default=False, server_default=false())
     # 图文正文使用附件 ID 关联原图，文本列兼容历史消息及会话摘要。
     content_parts = Column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
 
@@ -68,15 +70,28 @@ class AgentMessage(Base):
     )
 
 
+class ConversationSummaryProposal(Base):
+    """总结时冻结的消息范围，供用户稍后生成同一批草稿。"""
+
+    __tablename__ = "conversation_summary_proposals"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id = Column(UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
+    request_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="CASCADE"), nullable=False)
+    summary_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="CASCADE"), nullable=False, unique=True)
+    message_ids = Column(JSON().with_variant(JSONB, "postgresql"), nullable=False)
+
+
 class DocumentImportTask(Base):
-    """单个附件的导入任务及其当前草稿。"""
+    """附件或会话总结的导入任务及其当前草稿。"""
 
     __tablename__ = "document_import_tasks"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id = Column(UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     source_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="CASCADE"), nullable=False)
-    source_attachment_id = Column(UUID(as_uuid=True), nullable=False)
+    source_attachment_id = Column(UUID(as_uuid=True), nullable=True)
+    summary_proposal_id = Column(UUID(as_uuid=True), ForeignKey("conversation_summary_proposals.id", ondelete="CASCADE"), nullable=True, unique=True)
     display_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(32), nullable=False)
     draft_markdown = Column(Text, nullable=True)
@@ -88,6 +103,9 @@ class DocumentImportTask(Base):
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
+        CheckConstraint(
+            "(source_attachment_id IS NULL) != (summary_proposal_id IS NULL)", name="ck_document_import_task_source",
+        ),
         CheckConstraint("status IN ('parsing', 'awaiting_review', 'importing', 'completed', 'failed', 'cancelled')", name="ck_document_import_task_status"),
         CheckConstraint("(draft_markdown IS NULL AND draft_revision IS NULL) OR (draft_markdown IS NOT NULL AND draft_revision IS NOT NULL AND draft_revision >= 1)", name="ck_document_import_task_draft"),
         CheckConstraint("confirmed_revision IS NULL OR (draft_revision IS NOT NULL AND confirmed_revision >= 1 AND confirmed_revision <= draft_revision)", name="ck_document_import_task_confirmed_revision"),
