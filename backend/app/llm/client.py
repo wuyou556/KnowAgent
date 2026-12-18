@@ -47,3 +47,17 @@ def create_knowledge_organizer_model() -> ChatOpenAI:
         timeout=20,
         max_retries=0,
     )
+
+
+def create_note_editor_model() -> DeepSeekChatModel:
+    """笔记工具调用使用短输出和非思考模式。"""
+    return DeepSeekChatModel(
+        model=agent_settings.AGENT_MODEL,
+        base_url=model_settings.DEEPSEEK_BASE_URL,
+        api_key=model_settings.DEEPSEEK_API_KEY,
+        temperature=0,
+        timeout=20,
+        max_retries=0,
+        max_tokens=1024,
+        extra_body={"thinking": {"type": "disabled"}},
+    )

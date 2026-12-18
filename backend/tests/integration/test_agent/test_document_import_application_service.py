@@ -1,10 +1,12 @@
 """验证文档导入启动、权限校验和检查点恢复。"""
 
 import hashlib
+import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.types import Command
@@ -22,6 +24,7 @@ import app.services.conversation_service as conversation_module
 from app.workflows.knowledge_import.graph import build_knowledge_import_graph
 import app.workflows.knowledge_import.graph as graph_module
 import app.services.document_import_application_service as service_module
+from tests.integration.test_agent.agent_fakes import make_llm
 
 
 @pytest.fixture
@@ -51,6 +54,11 @@ def setup_import(monkeypatch, tmp_path):
 
 def service(data, user_id=None, session_id=None):
     return DocumentImportApplicationService(data.graph, user_id or data.user_id, session_id or data.session_id)
+
+
+
+def note_call(name, call_id, **args):
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
 @pytest.mark.asyncio
@@ -502,12 +510,10 @@ async def test_confirm_recovers_interrupted_legacy_import(setup_import, monkeypa
 @pytest.mark.asyncio
 @pytest.mark.postgres
 async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes_it(monkeypatch, tmp_path):
-    import json
     from asyncio import CancelledError, Event, create_task, wait_for
     from unittest.mock import AsyncMock
 
     from httpx import ASGITransport, AsyncClient
-    from langchain_core.messages import AIMessage
 
     from app.agent.graph import build_graph
     from app.api.v1.auth import get_current_user
@@ -518,8 +524,6 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
     from app.services import embedding_service, knowledge_service
     from app.tools.knowledge.import_tools import register_import_tools
     from app.tools.registry import ToolRegistry
-    from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
-    from tests.integration.test_agent.agent_fakes import make_llm
 
     engine = create_engine(get_database_settings().DATABASE_URL)
     schema = "test_note_organizer_" + uuid4().hex
@@ -568,20 +572,21 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
         monkeypatch.setattr(embedding_service.EmbeddingsService, "embeddings_batch", AsyncMock(side_effect=embed))
 
         raw = "# 协程\n\n    async_code()\n\n````md\n```\n# 围栏里的标题\n```\n````\n\n2）索引原理\n\n索引正文\n\n## 运维片段\n\n运维正文\n"
-        organize = AsyncMock(return_value={"points": [
-            {"start_line": 1, "category": "existing", "category_id": str(category_id)},
-            {"start_line": 11, "category": "new", "new_category": "数据库", "number_prefix": "2）"},
-            {"start_line": 15, "category": "pending"},
-        ]})
-
-        def structured_output(schema, *, method):
-            assert (schema, method) == (MarkdownOrganizationPlan, "json_mode")
-            return SimpleNamespace(ainvoke=organize)
-
+        organize = make_llm([
+            note_call("note_insert", "category", v=0, ops=[{"op": "category", "title": "数据库"}]),
+            note_call("note_insert", "points", v=1, ops=[{"op": "point", "category": "n1"},
+                                                          {"op": "point", "category": "c0"}]),
+            note_call("note_update", "arrange", v=2, ops=[
+                {"op": "point", "id": "p1", "heading": "b1", "category": "c1"},
+                {"op": "move", "id": "b4", "through": "b5", "point": "p2"},
+                {"op": "point", "id": "p2", "heading": "b4"},
+                {"op": "move", "id": "b6", "through": "b7", "point": "p3"},
+                {"op": "point", "id": "p3", "heading": "b6"},
+            ]),
+            AIMessage(content="完成"),
+        ])
         checkpoint = InMemorySaver()
-        import_graph = build_knowledge_import_graph(
-            model_factory=lambda: SimpleNamespace(with_structured_output=structured_output), checkpointer=checkpoint,
-        )
+        import_graph = build_knowledge_import_graph(note_model_factory=lambda: organize, checkpointer=checkpoint)
         registry = ToolRegistry()
         register_import_tools(registry)
         with sessions() as db:
@@ -620,10 +625,14 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
             "source_message_id", "filename", "size", "created_at", "can_import",
             "source_type", "message_preview", "original_available",
         }
-        organize.assert_awaited_once()
-        payload = json.loads(organize.await_args.args[0][-1].content)
-        assert payload["categories"] == [{"id": str(category_id), "title": "编程"}]
-        assert "11\t2）索引原理" in payload["markdown"]
+        assert len(organize.calls) == 4
+        assert {tool["function"]["name"] for tool in organize.bound_tools} == {
+            "note_read", "note_insert", "note_delete", "note_update",
+        }
+        assert all(not name.startswith("note_") for name in registry.names())
+        payload = json.loads(organize.calls[0][-1].content)
+        assert payload["categories"]["categories"] == [["c0", "待定"], ["c1", "编程"]]
+        assert any(item.get("id") == "b4" and item["text"] == "索引原理" for item in payload["catalog"]["items"])
         draft = draft_event["draft_markdown"]
         assert draft.index("# 编程") < draft.index("# 数据库") < draft.index("# 待定")
         assert "## 索引原理" in draft
@@ -702,13 +711,41 @@ async def test_organizer_tool_saves_multi_category_draft_and_confirmation_writes
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("category,override", [("existing", {"category_id": str(uuid4())}), ("pending", {"start_line": 2})])
-async def test_invalid_model_plan_falls_back_to_unmodified_content(setup_import, category, override):
+async def test_note_tools_save_draft_for_review(setup_import):
+    data = setup_import
+    model = make_llm([
+        note_call("note_read", "read", mode="blocks", ids=["b3"]),
+        note_call("note_update", "edit", v=0, ops=[{"op": "point", "id": "p1", "heading": "b1"}]),
+        AIMessage(content="完成"),
+    ])
+    data.graph = build_knowledge_import_graph(note_model_factory=lambda: model, checkpointer=InMemorySaver())
+    result = await service(data).start(data.message_id)
+    assert result["status"] == "awaiting_review"
+    assert result["draft"]["markdown"] == "# 待定\n\n## Python\n\n### Async\n\nContent\n"
+    assert json.loads(model.calls[1][-1].content)["blocks"][0]["text"] == "Content"
+    assert json.loads(model.calls[2][-1].content) == {"v": 1, "ids": ["p1"]}
+    with data.sessions() as db:
+        saved = db.get(DocumentImportTask, result["task_id"])
+        assert saved.draft_markdown == result["draft"]["markdown"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "protocol", "category", "no_tools"])
+async def test_unusable_note_edits_fall_back_to_original_content(setup_import, failure):
     from unittest.mock import AsyncMock
 
     data = setup_import
-    invoke = AsyncMock(return_value={"points": [{"start_line": 1, "category": category} | override]})
-    model = SimpleNamespace(with_structured_output=lambda *args, **kwargs: SimpleNamespace(ainvoke=invoke))
+    partial = note_call("note_update", "edit", v=0, ops=[{"op": "point", "id": "p1", "title": "部分修改"}])
+    if failure == "timeout":
+        invoke = AsyncMock(side_effect=[partial, TimeoutError()])
+        model = SimpleNamespace(bind_tools=lambda _: SimpleNamespace(ainvoke=invoke))
+    elif failure == "protocol":
+        model = make_llm([partial, AIMessage(content="无效结束")])
+    elif failure == "category":
+        bad = note_call("note_update", "invalid", v=0, ops=[{"op": "point", "id": "p1", "category": "c999"}])
+        model = make_llm([bad, AIMessage(content="完成")])
+    else:
+        model = SimpleNamespace()
     data.graph = build_knowledge_import_graph(llm=model, checkpointer=InMemorySaver())
     original = data.path.read_text(encoding="utf-8")
     result = await service(data).start(data.message_id)

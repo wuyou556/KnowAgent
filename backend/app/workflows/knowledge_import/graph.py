@@ -25,16 +25,17 @@ from app.services.document_parsing.markdown_text import remove_image_references
 from app.services.embedding_service import EmbeddingsService
 from app.services.knowledge_import_service import KnowledgeImportService, parse_draft_markdown
 from app.services.knowledge_service import LocalFileStorage
-from app.workflows.knowledge_import.organize_markdown import PLAN_PROMPT, MarkdownSource
+from app.workflows.knowledge_import.organize_markdown import organize_note
+from app.workflows.knowledge_import.note_workspace import fallback_markdown
 from app.workflows.knowledge_import.schemas.common import ImportSourceStatus, ImportSourceType, KnowledgeImportInput
-from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
 from app.workflows.knowledge_import.state import KnowledgeImportState
 
 logger = logging.getLogger(__name__)
 
 
 def build_knowledge_import_graph(
-    llm=None, registry=None, checkpointer: BaseCheckpointSaver | None = None, *, model_factory=None, document_parser=None,
+    llm=None, registry=None, checkpointer: BaseCheckpointSaver | None = None, *,
+    model_factory=None, note_model_factory=None, document_parser=None,
 ):
     async def validate_source(state: KnowledgeImportState):
         request = KnowledgeImportInput.model_validate(state["input"])
@@ -107,14 +108,14 @@ def build_knowledge_import_graph(
 
     async def organize_markdown(state: KnowledgeImportState):
         markdown = state["markdown_content"]
-        source = MarkdownSource(markdown)
-        if llm is None and model_factory is None:
+        factory = note_model_factory or model_factory
+        if llm is None and factory is None:
             # 未配置模型时，保留已经符合草稿结构的附件。
             try:
                 parse_draft_markdown(markdown)
                 organized = markdown.rstrip("\r\n") + "\n"
             except ConflictError:
-                organized = source.fallback()
+                organized = fallback_markdown(markdown)
         else:
             request = KnowledgeImportInput.model_validate(state["input"])
             with SessionLocal() as db:
@@ -125,16 +126,12 @@ def build_knowledge_import_graph(
                 ).all()
             categories = {category_id: title for category_id, title in rows}
             try:
-                model = llm if llm is not None else model_factory()
-                organizer = model.with_structured_output(MarkdownOrganizationPlan, method="json_mode")
-                messages = [SystemMessage(PLAN_PROMPT), HumanMessage(json.dumps(source.model_payload(categories), ensure_ascii=False))]
-                output = await wait_for(organizer.ainvoke(messages), timeout=60)
-                plan = MarkdownOrganizationPlan.model_validate(output)
-                organized = source.render(plan, categories)
-            except (APIError, OutputParserException, TimeoutError, ValueError, ConflictError) as exc:
-                # 方案和模型错误可能包含原文或分类名称，日志仅记录错误类型。
-                logger.warning("笔记整理方案不可用，生成待定草稿：task_id=%s error=%s", request.task_id, type(exc).__name__)
-                organized = source.fallback()
+                model = llm if llm is not None else factory()
+                organized = await organize_note(model, markdown, categories)
+            except (APIError, OutputParserException, TimeoutError, ValueError, ConflictError, NotImplementedError) as exc:
+                # 错误可能包含原文或分类名称，日志仅记录错误类型。
+                logger.warning("笔记整理工具不可用，生成待定草稿：task_id=%s error=%s", request.task_id, type(exc).__name__)
+                organized = fallback_markdown(markdown)
         return {"parsed_content": {"markdown": organized}, "markdown_content": None}
 
     async def organize_conversation(state: KnowledgeImportState):

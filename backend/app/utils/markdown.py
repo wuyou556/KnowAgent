@@ -32,8 +32,16 @@ def strip_blank_lines(lines: list[str]) -> str:
     return "\n".join(lines[start:end])
 
 
-def parse_markdown_blocks(markdown: str) -> tuple[list[tuple[int, int, MarkdownHeading | None]], bool]:
-    """返回顶层块的原文行区间、标题和全文是否有引用定义。"""
+@dataclass(frozen=True)
+class MarkdownBlock:
+    start: int
+    end: int
+    kind: str
+    heading: MarkdownHeading | None
+
+
+def parse_markdown_block_details(markdown: str) -> tuple[list[MarkdownBlock], bool]:
+    """返回顶层块的行区间、类型和标题，以及全文是否有引用定义。"""
     env = {}
     tokens = _BLOCK_PARSER.parse(markdown, env)
     blocks = []
@@ -44,8 +52,14 @@ def parse_markdown_blocks(markdown: str) -> tuple[list[tuple[int, int, MarkdownH
         heading = None
         if token.type == "heading_open":
             heading = MarkdownHeading(end, int(token.tag[1]), tokens[index + 1].content, token.markup.startswith("#"))
-        blocks.append((start, end, heading))
+        blocks.append(MarkdownBlock(start, end, token.type.removesuffix("_open"), heading))
     return blocks, bool(env.get("references"))
+
+
+def parse_markdown_blocks(markdown: str) -> tuple[list[tuple[int, int, MarkdownHeading | None]], bool]:
+    """返回顶层块的原文行区间、标题和全文是否有引用定义。"""
+    blocks, references = parse_markdown_block_details(markdown)
+    return [(block.start, block.end, block.heading) for block in blocks], references
 
 
 def _outline(markdown: str) -> list[tuple[int, dict]]:

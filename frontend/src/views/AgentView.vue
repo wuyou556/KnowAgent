@@ -70,8 +70,7 @@
                 <p v-if="message.summaryError" role="alert">{{ message.summaryError }}</p>
               </section>
               <section v-if="message.draft" class="message-draft-card" :aria-label="message.summary_proposal ? '会话知识草稿' : '文档解析草稿'">
-                <header><strong>{{ message.summary_proposal ? '会话知识草稿' : '文档结构草稿' }}</strong><span>版本 {{ message.draft.revision }} · {{ message.draft.status === 'awaiting_review' ? '待检查' : message.draft.status }}</span></header>
-                <textarea v-model="message.draft.markdown" aria-label="编辑 Markdown 草稿" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id"></textarea>
+                <DraftMarkdownEditor v-model="message.draft.markdown" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" />
                 <p v-if="message.draft.error" role="alert">{{ message.draft.error }}</p>
                 <div class="message-draft-card__actions"><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="saveMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在保存…' : '保存草稿' }}</button><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="confirmMessageDraft(message)">确认入库</button></div>
               </section>
@@ -111,6 +110,7 @@ import AppNav from '../components/navigation/AppNav.vue'
 import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
+import DraftMarkdownEditor from '../features/agent/DraftMarkdownEditor.vue'
 import type { AgentSessionListItem, ChatMessage } from '../features/agent/types'
 import mascot from '../assets/agent/assistant-mascot.png'
 import grain from '../assets/agent/paper-grain.svg'
@@ -428,12 +428,9 @@ onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderContro
 @media (max-width:390px) { .agent-divider,.agent-header__title { display:none; } }
 .agent-message-image { display:block; max-width:min(100%, 420px); max-height:360px; margin:6px 0; border-radius:10px; object-fit:contain; }
 .agent-message-attachment { display:block; margin-bottom:8px; padding:7px 10px; border-radius:9px; background:rgba(255,255,255,.6); font-size:12px; }
-.message-draft-card { display:grid; gap:10px; margin-top:16px; padding:14px; border:1px solid var(--ka-border); border-radius:14px; background:var(--ka-surface); }
-.message-draft-card header { display:flex; justify-content:space-between; gap:12px; align-items:center; }
-.message-draft-card header span { color:var(--ka-text-muted); font-size:12px; }
-.message-draft-card textarea { min-height:220px; width:100%; resize:vertical; padding:12px; border:1px solid var(--ka-border); border-radius:10px; background:#fffdf9; font:13px/1.7 Consolas,monospace; }
+.message-draft-card { display:grid; gap:10px; margin-top:16px; }
 .message-draft-card__actions { display:flex; justify-content:flex-end; gap:8px; }
-.message-draft-card button { justify-self:end; padding:8px 14px; border:0; border-radius:10px; color:white; background:var(--ka-primary); }
-.message-draft-card button:disabled { opacity:.5; cursor:not-allowed; }
+.message-draft-card__actions button, .message-draft-card > button { justify-self:end; padding:8px 14px; border:0; border-radius:10px; color:white; background:var(--ka-primary); }
+.message-draft-card__actions button:disabled, .message-draft-card > button:disabled { opacity:.5; cursor:not-allowed; }
 .agent-attachment-picker { position:relative; display:inline-flex; width:40px; height:40px; align-items:center; justify-content:center; border-radius:50%; color:var(--ka-text-secondary); cursor:pointer; }.agent-attachment-picker:hover,.agent-attachment-picker:focus-within { color:var(--ka-primary-hover); background:var(--ka-primary-soft); }.agent-attachment-picker:focus-within { outline:2px solid var(--ka-primary); outline-offset:2px; }.agent-attachment-picker.is-disabled { opacity:.5; cursor:not-allowed; }.agent-attachment-picker input { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 </style>

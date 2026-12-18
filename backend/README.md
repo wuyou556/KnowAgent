@@ -161,3 +161,7 @@ Agent Graph 尚未初始化时返回 `503` 和统一错误体；请求校验失�
 系统 Skill 放在 `backend/skills/<名称>/SKILL.md`，元数据格式见 `backend/skills/README.md`。启动时读取名称与描述，Agent 通过 `load_skill` 工具按需读取正文，正文作为工具结果进入对话历史。
 
 `SKILLS_DIR` 配置定义目录。每次调用读取当前文件，已有工具结果保留原内容；新增 Skill 或变更元数据需要重启服务。系统 Skill 应只由可信管理员维护。
+
+## 工具
+
+开发者可查看[工具手册](TOOLS.md)中的主 Agent 注册清单和笔记整理工具契约。

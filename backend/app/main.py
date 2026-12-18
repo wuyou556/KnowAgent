@@ -14,7 +14,7 @@ from app.config.document_import import get_document_import_settings, get_mineru_
 from app.config.models import get_chat_model_settings, get_vlm_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
-from app.llm.client import create_knowledge_organizer_model
+from app.llm.client import create_knowledge_organizer_model, create_note_editor_model
 from app.services.document_parsing.document_parser import DocumentParser
 from app.services.document_parsing.mineru_parser import MinerUParser
 from app.services.document_parsing.vlm_parser import VLMParser
@@ -33,6 +33,7 @@ async def lifespan(app: FastAPI):
         graph = build_agent_runtime(checkpointer)
         import_graph = build_knowledge_import_graph(
             checkpointer=checkpointer, model_factory=create_knowledge_organizer_model,
+            note_model_factory=create_note_editor_model,
             document_parser=DocumentParser(
                 MinerUParser(get_mineru_settings(), get_document_import_settings()),
                 VLMParser(get_vlm_settings(), get_document_import_settings(),),
