@@ -14,6 +14,25 @@ from app.services.chat_pdf import pdf_content_parts
 logger = logging.getLogger(__name__)
 
 
+async def compact_agent_context(graph, user_id: UUID, session_id: UUID) -> dict:
+    """执行手动压缩，不向图输入聊天消息。"""
+    state = await graph.ainvoke(
+        {"session_id": str(session_id)},
+        config={"configurable": {"thread_id": f"{user_id}:{session_id}"}},
+        context=AgentContext(user_id=user_id, session_id=session_id, compact_requested=True),
+        durability="sync" if getattr(graph, "checkpointer", None) else None,
+    )
+    status = state.get("context_compaction_status")
+    if status == "failed":
+        return {"type": "agent_error", "code": "AGENT_CONTEXT_COMPACTION_FAILED"}
+    messages = {
+        "compacted": "上下文已压缩。",
+        "partial": "上下文已完成部分整理，剩余内容可稍后重试。",
+        "unchanged": "暂无可压缩内容。",
+    }
+    return {"type": "agent_completed", "final_response": messages[status]}
+
+
 async def stream_agent(
     graph,
     session_id: str,
@@ -82,6 +101,7 @@ async def stream_agent(
             context=context,
             stream_mode=["messages", "updates", "custom"],
             version="v2",
+            durability="sync" if getattr(graph, "checkpointer", None) else None,
         )) as parts:
             async for part in parts:
                 if part["type"] == "messages":
@@ -93,7 +113,7 @@ async def stream_agent(
 
                 elif part["type"] == "updates":
                     for node_name, node_output in part["data"].items():
-                        if node_name == "tools" and node_output and node_output.get("error_info"):
+                        if node_name in {"tools", "prepare_model_context"} and node_output and node_output.get("error_info"):
                             terminal_event = {
                                 "type": "agent_error", "code": node_output.get("error_code") or ImageAttachmentError.code,
                                 "message": node_output["error_info"],

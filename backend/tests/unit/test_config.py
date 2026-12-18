@@ -18,6 +18,8 @@ def test_business_settings_read_the_same_env_file(tmp_path, monkeypatch):
         "DOCUMENT_IMPORT_MAX_PDF_PAGES": "8",
         "DEEPSEEK_API_KEY": "main-key",
         "VLM_API_KEY": "backup-key",
+        "AGENT_CONTEXT_KEEP_RECENT_TURNS": "5",
+        "AGENT_CONTEXT_OFFLOAD_THRESHOLD_CHARS": "9600",
     }
     for key in values:
         monkeypatch.delenv(key, raising=False)
@@ -29,6 +31,14 @@ def test_business_settings_read_the_same_env_file(tmp_path, monkeypatch):
     assert DocumentImportSettings(_env_file=env_file).DOCUMENT_IMPORT_MAX_PDF_PAGES == 8
     assert ChatModelSettings(_env_file=env_file).DEEPSEEK_API_KEY == "main-key"
     assert VLMSettings(_env_file=env_file).VLM_API_KEY.get_secret_value() == "backup-key"
+    agent = AgentSettings(_env_file=env_file)
+    assert agent.AGENT_CONTEXT_KEEP_RECENT_TURNS == 5
+    assert agent.AGENT_CONTEXT_OFFLOAD_THRESHOLD_CHARS == 9600
+
+
+def test_compaction_target_must_be_below_trigger():
+    with pytest.raises(ValidationError, match="压缩目标比例"):
+        AgentSettings(_env_file=None, AGENT_CONTEXT_COMPACT_TRIGGER_RATIO=0.6, AGENT_CONTEXT_COMPACT_TARGET_RATIO=0.7)
 
 
 def test_invalid_unrelated_configuration_does_not_block_other_business(tmp_path, monkeypatch):

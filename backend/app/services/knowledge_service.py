@@ -2,6 +2,8 @@
 import asyncio
 import hashlib
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import TextIO
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
@@ -67,6 +69,39 @@ class LocalFileStorage:
         """保存文件到本地磁盘"""
         full_path = self._path(object_key)
         await asyncio.to_thread(self._write, full_path, content)
+
+    def _unredirected_path(self, object_key: str) -> Path:
+        path = self.base_dir / object_key
+        if self._path(object_key) != path or path == self.base_dir:
+            raise ValueError("文件路径无效")
+        return path
+
+    async def save_atomic(self, object_key: str, content: bytes) -> None:
+        """先写完临时文件再替换，避免读取到只保存了一部分的原文。"""
+        path = self._unredirected_path(object_key)
+
+        def write() -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = None
+            try:
+                with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+                    temp = Path(file.name)
+                    file.write(content)
+                temp.replace(path)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+
+        task = asyncio.create_task(asyncio.to_thread(write))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # 等磁盘写入结束后再退出会话锁，避免会话删除后又创建文件。
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    def open_text(self, object_key: str) -> TextIO:
+        return self._unredirected_path(object_key).open(encoding="utf-8", newline="")
 
     def save_sync(self, object_key: str, content: bytes) -> None:
         self._write(self._path(object_key), content)

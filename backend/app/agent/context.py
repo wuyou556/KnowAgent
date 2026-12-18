@@ -30,3 +30,4 @@ class AgentContext:
     load_summary_batch: Callable[[], "SummaryBatch"] | None = field(default=None, repr=False)
     history_pdf_files: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     history_image_urls: dict[str, str] = field(default_factory=dict, repr=False)
+    compact_requested: bool = False

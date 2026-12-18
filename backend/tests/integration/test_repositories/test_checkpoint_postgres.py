@@ -19,7 +19,7 @@ import app.main as main
 import app.bootstrap.agent as agent_bootstrap
 from app.agent.checkpointer import open_checkpointer
 from app.agent.graph import build_graph
-from app.agent.service import stream_agent
+from app.agent.service import compact_agent_context, stream_agent
 from app.config.agent import CheckpointSettings, get_checkpoint_settings
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolSpec
@@ -61,6 +61,26 @@ def _config(thread):
 
 def _input(thread, text):
     return {"session_id": thread, "messages": [HumanMessage(text)]}
+
+
+def test_reopened_checkpoint_contains_both_summary_and_trimmed_history():
+    async def run():
+        user_id, session_id = uuid4(), uuid4()
+        config = _config(f"{user_id}:{session_id}")
+        history = [HumanMessage("需压缩的原问题" * 300), AIMessage("较早回答")]
+        recent = [message for number in range(3) for message in (HumanMessage(f"问题{number}"), AIMessage(f"回答{number}"))]
+        async with _isolated_database() as settings:
+            async with open_checkpointer(settings) as saver:
+                graph = build_graph(make_llm([AIMessage("保留下来的历史结论")]), checkpointer=saver)
+                await graph.aupdate_state(config, {"session_id": str(session_id), "messages": history + recent}, as_node="post_process")
+                await compact_agent_context(graph, user_id, session_id)
+            async with open_checkpointer(settings) as saver:
+                graph = build_graph(make_llm([]), checkpointer=saver)
+                state = (await graph.aget_state(config)).values
+                assert state["context_summary"]["text"] == "保留下来的历史结论"
+                assert [message.text for message in state["messages"]] == [message.text for message in recent]
+
+    _run(run())
 
 
 def test_reconnect_and_repeated_setup_preserve_history_and_isolate_threads():

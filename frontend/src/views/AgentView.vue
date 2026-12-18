@@ -93,6 +93,8 @@
         <textarea v-model="draft" aria-label="输入消息" placeholder="向你的学习助手提问..." rows="2" maxlength="8000" :disabled="loadingHistory || !!historyError" @keydown="onKeydown"></textarea>
         <div v-if="selectedFile">附件：{{ selectedFile.name }} <button type="button" @click="selectedFile = null">移除</button></div>
         <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
+        <p v-if="compactionError" role="alert">{{ compactionError }}</p>
+        <p v-else-if="compactionStatus" role="status">{{ compactionStatus }}</p>
         <p v-if="selectedFile && /\.(pdf|png|jpe?g)$/i.test(selectedFile.name)">解析时可能将此文件发送给第三方服务，请勿上传敏感文档。</p>
         <div class="agent-composer__footer"><label class="agent-attachment-picker" :class="{ 'is-disabled': sending || loadingHistory }" title="选择 Markdown、PDF 或图片"><AppIcon name="paperclip" :size="21" /><input type="file" accept=".md,.markdown,.pdf,.png,.jpg,.jpeg" aria-label="选择 Markdown、PDF 或图片" :disabled="sending || loadingHistory" @change="selectAttachment" /></label><span>{{ draft.length }}/8000</span><button type="submit" :disabled="(!draft.trim() && !selectedFile) || sending || loadingHistory || !!historyError" aria-label="发送消息">↑</button></div>
       </form>
@@ -122,6 +124,8 @@ const messages = ref<ChatMessage[]>([])
 const draft = ref('')
 const selectedFile = ref<File | null>(null)
 const attachmentError = ref('')
+const compactionStatus = ref('')
+const compactionError = ref('')
 function selectAttachment(event: Event) {
   const input = event.target as HTMLInputElement; const file = input.files?.[0]; input.value = ''
   attachmentError.value = ''
@@ -187,6 +191,7 @@ async function newSession() {
   try {
     const session = await createAgentSession(undefined, current.signal)
     if (disposed || current.signal.aborted) return
+    compactionStatus.value = ''; compactionError.value = ''
     sessionId.value = session.session_id; selectedFile.value = null; saveSession(sessionId.value); messages.value = []; draft.value = ''; followBottom = true; hasMore.value = false; nextCursor.value = null; olderError.value = ''
     sessions.value = [{ ...session, last_message_preview: null, last_message_at: null }, ...sessions.value.filter((item) => item.session_id !== session.session_id)]
     sessionsTotal.value = Math.max(sessionsTotal.value, sessions.value.length)
@@ -231,6 +236,7 @@ async function selectSession(session: AgentSessionListItem) {
 }
 async function loadHistory() {
   historyController?.abort(); olderController?.abort()
+  compactionStatus.value = ''; compactionError.value = ''
   hasMore.value = false; nextCursor.value = null; olderError.value = ''; loadingOlder.value = false
   const current = new AbortController(); historyController = current
   selectedFile.value = null
@@ -284,10 +290,36 @@ async function send() {
   attachmentError.value = ''
   selectedFile.value = null
   const turnId = crypto.randomUUID(); draft.value = ''; followBottom = true
+  compactionStatus.value = ''; compactionError.value = ''
+  if (prompt === '/compact' && !file) {
+    await runCompaction(turnId)
+    return
+  }
   messages.value.push({ role: 'user', content: prompt, turn_id: turnId, attachment: file ? { filename: file.name, size: file.size } : null }); messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })
   const answer = messages.value[messages.value.length - 1]!
   if (file && /\.pdf$/i.test(file.name)) answer.retryPdf = file
   await runTurn(answer, prompt, turnId, file)
+}
+async function runCompaction(turnId: string) {
+  sending.value = true
+  compactionStatus.value = '正在压缩上下文…'
+  const current = new AbortController()
+  chatController = current
+  try {
+    await streamAgentChat(sessionId.value, turnId, '/compact', (event) => {
+      if (event.type === 'agent_completed') compactionStatus.value = event.data.final_response
+      if (event.type === 'agent_error') compactionError.value = event.data.message
+    }, current.signal)
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) {
+      compactionError.value = error instanceof Error ? error.message : '上下文压缩失败，请稍后重试。'
+    }
+  } finally {
+    if (chatController === current) {
+      chatController = undefined
+      sending.value = false
+    }
+  }
 }
 async function runTurn(answer: ChatMessage, text: string, turnId: string, file?: File) {
   if (sending.value) return

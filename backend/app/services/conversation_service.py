@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
-from app.agent.service import stream_agent
+from app.agent.service import compact_agent_context, stream_agent
 from app.crud.agent import (
     acquire_agent_session_lock,
     acquire_agent_stream_lock,
@@ -320,15 +320,28 @@ class ConversationService:
             attachment = replace(attachment, message_id=message_id)
         return PreparedTurn(session_id, turn_id, content, attachment, None, message_id)
 
-    async def stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
-        # 与保存回答共用事务，保护图执行期间的原件和检查点。
-        if not acquire_agent_session_lock(self.db, prepared.session_id, shared=True) or not get_agent_session(
-            self.db, prepared.session_id, self.user_id,
+    def _stream_lock_error(self, session_id: UUID) -> dict | None:
+        # 聊天和手动压缩互斥，同时持有会话共享锁保护原件和检查点。
+        if not acquire_agent_session_lock(self.db, session_id, shared=True) or not get_agent_session(
+            self.db, session_id, self.user_id,
         ):
-            yield {"type": "agent_error", "code": "AGENT_SESSION_CONFLICT", "message": "会话已删除或正在删除"}
-            return
-        if not acquire_agent_stream_lock(self.db, prepared.session_id):
-            yield {"type": "agent_error", "code": "AGENT_SESSION_BUSY", "message": "会话正在处理消息，请稍后重试"}
+            return {"type": "agent_error", "code": "AGENT_SESSION_CONFLICT", "message": "会话已删除或正在删除"}
+        if not acquire_agent_stream_lock(self.db, session_id):
+            return {"type": "agent_error", "code": "AGENT_SESSION_BUSY", "message": "会话正在处理消息，请稍后重试"}
+        return None
+
+    async def stream_compaction(self, graph, session_id: UUID) -> AsyncIterator[dict]:
+        try:
+            event = self._stream_lock_error(session_id)
+            if event is None:
+                event = await compact_agent_context(graph, self.user_id, session_id)
+        finally:
+            self.db.rollback()
+        yield event
+
+    async def stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
+        if error := self._stream_lock_error(prepared.session_id):
+            yield error
             return
         if prepared.retry_pdf:
             # 重试等待流锁的间隙内，原请求可能已经保存回答。

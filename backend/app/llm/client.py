@@ -11,6 +11,9 @@ model_settings = get_chat_model_settings()
 class DeepSeekChatModel(ChatOpenAI):
     def _get_request_payload(self, input_, **kwargs):
         payload = super()._get_request_payload(input_, **kwargs)
+        # DeepSeek 对话接口用 max_tokens 限制摘要输出。
+        if value := payload.pop("max_completion_tokens", None):
+            payload["max_tokens"] = value
         # DeepSeek 的 Chat Completions 要求文件 ID 位于内容块顶层。
         for message in payload.get("messages", []):
             content = message.get("content")

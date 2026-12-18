@@ -15,6 +15,7 @@ from app.api.v1.auth import get_current_user
 from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
 from app.exceptions import ConflictError, ImageAttachmentError, NotFoundError, PdfAttachmentError
+from app.exceptions.message import ContextBudgetError
 from app.models.auth import User
 from app.schemas.chat import (
     ChatRequest,
@@ -212,6 +213,12 @@ async def chat(
             content=_error_body("AGENT_CHAT_INVALID_REQUEST", _validation_message(exc)),
         )
 
+    graph = getattr(request.app.state, "agent_graph", None)
+    if file is None and body.message.strip() == "/compact":
+        if graph is None:
+            return JSONResponse(status_code=503, content=_error_body("AGENT_UNAVAILABLE", "Agent Graph 尚未初始化，请稍后重试"))
+        return _chat_stream(service.stream_compaction(graph, body.session_id), body.session_id)
+
     attachment = None
     pdf_upload = None
     if file is not None:
@@ -245,7 +252,6 @@ async def chat(
                 content=_error_body("AGENT_SESSION_NOT_FOUND", "Agent 会话不存在"),
             )
 
-    graph = getattr(request.app.state, "agent_graph", None)
     if graph is None:
         await _discard_attachment(service, attachment)
         return JSONResponse(
@@ -287,17 +293,21 @@ async def chat(
             content=_error_body("AGENT_MESSAGE_STORE_UNAVAILABLE", "消息暂时无法保存，请稍后重试"),
         )
 
+    return _chat_stream(service.stream_turn(graph, prepared), body.session_id)
+
+
+def _chat_stream(events: AsyncIterator[dict], session_id: UUID) -> StreamingResponse:
     async def event_generator() -> AsyncIterator[str]:
         try:
-            async with aclosing(service.stream_turn(graph, prepared)) as events:
-                async for event in events:
+            async with aclosing(events) as stream:
+                async for event in stream:
                     event_type = event.get("type")
                     if event_type not in _PUBLIC_EVENTS:
                         logger.warning("跳过未公开的 Agent 事件：%s", event_type)
                         continue
                     yield _sse(event_type, _sanitize_event(event_type, event))
         except Exception:
-            logger.exception("SSE 流处理失败：session_id=%s", body.session_id)
+            logger.exception("SSE 流处理失败：session_id=%s", session_id)
             yield _sse("agent_error", {"code": "STREAM_ERROR", "message": "事件流处理失败"})
 
     return StreamingResponse(
@@ -378,6 +388,8 @@ def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
             "MESSAGE_PERSISTENCE_ERROR": "回答保存失败，请稍后重试",
             ImageAttachmentError.code: str(data.get("message", "图片原件已不可用")),
             PdfAttachmentError.code: str(data.get("message", "PDF 暂时无法读取")),
+            ContextBudgetError.code: ContextBudgetError().message,
+            "AGENT_CONTEXT_COMPACTION_FAILED": "上下文压缩失败，请稍后重试",
             "AGENT_SESSION_BUSY": "会话正在处理消息，请稍后重试",
             "AGENT_SESSION_CONFLICT": "会话已删除或正在删除",
         }.get(code, "Agent 执行失败，请稍后重试")

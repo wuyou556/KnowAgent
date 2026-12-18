@@ -9,12 +9,14 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
+from app.agent.compaction import compact_history, estimate_tokens
 from app.agent.context import AgentContext
 
 from app.agent.state import AgentState
 from app.agent.prompts import build_model_messages, build_system_prompt
 from app.config.agent import get_agent_settings
 from app.exceptions import ImageAttachmentError, PdfAttachmentError
+from app.exceptions.message import ContextBudgetError
 from app.tools.executor import ToolExecutor
 from app.tools.registry import ToolRegistry
 from app.tools.schemas import ToolPermission
@@ -65,10 +67,63 @@ def build_graph(
             "error_info": "",
             "error_code": "",
             "summarize_conversation": False,
+            "context_compaction_status": "unchanged",
         }
 
+    def build_request(history, context, summary, blocked_turns=()):
+        # 超预算轮次在同一请求中仍保留；之后不再将整组不可投递的消息传给模型。
+        if not blocked_turns:
+            return build_model_messages(system_message, history, context, summary=summary)
+        visible = []
+        blocked = set(blocked_turns)
+        skip = False
+        for message in history:
+            if isinstance(message, HumanMessage):
+                skip = message.id in blocked
+            if not skip:
+                visible.append(message)
+        return build_model_messages(system_message, visible, context, summary=summary)
+
+    async def prepare_model_context(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
+        context = runtime.context
+        manual = context is not None and context.compact_requested
+        previous = state.get("context_summary")
+        history = state.get("messages", [])
+        saved_blocked = set(state.get("context_blocked_turn_ids", []))
+        blocked = saved_blocked.copy()
+        last_user_id = next((message.id for message in reversed(history) if isinstance(message, HumanMessage)), None)
+        if not manual and last_user_id:
+            # PDF 重试或显式复用当前消息时，重新估算而不是漏掉正在重试的整轮。
+            blocked.discard(last_user_id)
+
+        def measure(messages, summary):
+            return estimate_tokens(build_request(messages, context, summary, blocked), settings, tools)
+
+        tokens = measure(history, previous)
+        budget = settings.AGENT_CONTEXT_INPUT_BUDGET_TOKENS
+        if not manual and tokens < budget * settings.AGENT_CONTEXT_COMPACT_TRIGGER_RATIO:
+            return {"context_blocked_turn_ids": sorted(blocked)} if blocked != saved_blocked else {}
+        result = await compact_history(
+            history, previous, context, settings, measure, summary_llm, tokens=tokens, manual=manual,
+        )
+        update = {"context_compaction_status": result.status}
+        if result.messages:
+            update["messages"] = result.messages
+        if result.summary is not previous:
+            update["context_summary"] = result.summary
+        if not manual and result.tokens > budget:
+            error = ContextBudgetError()
+            update.update(error_code=error.code, error_info=error.message)
+            if last_user_id:
+                blocked.add(last_user_id)
+        if blocked != saved_blocked:
+            update["context_blocked_turn_ids"] = sorted(blocked)
+        return update
+
     async def agent(state: AgentState, runtime: Runtime[AgentContext]):
-        messages = build_model_messages(system_message, state["messages"], runtime.context)
+        messages = build_request(
+            state["messages"], runtime.context, state.get("context_summary"), state.get("context_blocked_turn_ids", []),
+        )
         response = await llm.ainvoke(messages)
         return {"messages": [response]}
 
@@ -243,15 +298,21 @@ def build_graph(
             return "tools"
         return "post_process"
 
-    def after_tools(state: AgentState) -> Literal["agent", "summarize", "__end__"]:
+    def after_context(state: AgentState, runtime: Runtime[AgentContext]) -> Literal["agent", "__end__"]:
+        if state.get("error_info") or (runtime.context and runtime.context.compact_requested):
+            return END
+        return "agent"
+
+    def after_tools(state: AgentState) -> Literal["prepare_model_context", "summarize", "__end__"]:
         if state.get("error_info"):
             return END
-        return "summarize" if state.get("summarize_conversation") else "agent"
+        return "summarize" if state.get("summarize_conversation") else "prepare_model_context"
 
     # --  构建图  --
     builder = StateGraph(AgentState, context_schema=AgentContext)
 
     builder.add_node("load_context", load_context)
+    builder.add_node("prepare_model_context", prepare_model_context)
     builder.add_node("agent", agent)
     builder.add_node("validate_tool_calls", validate_tool_calls)
     builder.add_node("tools", run_tools)
@@ -259,7 +320,8 @@ def build_graph(
     builder.add_node("summarize", summarize)
 
     builder.add_edge(START, "load_context")
-    builder.add_edge("load_context", "agent")
+    builder.add_edge("load_context", "prepare_model_context")
+    builder.add_conditional_edges("prepare_model_context", after_context)
 
     builder.add_conditional_edges(
         "agent",

@@ -27,7 +27,7 @@ def test_tool_documentation_matches_all_registered_tools():
     manual = (Path(__file__).resolve().parents[3] / "TOOLS.md").read_text(encoding="utf-8-sig")
     documented = set(re.findall(r"^\| `([a-z][a-z0-9_]+)` \|", manual, re.MULTILINE))
     assert documented == set(registry.names())
-    assert len(registry.names()) == 16
+    assert len(registry.names()) == 17
 
 
 def test_every_main_agent_tool_has_an_explicit_complete_contract():

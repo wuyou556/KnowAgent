@@ -8,6 +8,7 @@ from app.agent.skills.manager import SkillManager
 from app.agent.skills.registry import SkillsRegistry
 from app.config.agent import get_agent_settings
 from app.llm.client import create_chat_model
+from app.tools.context_results import register_context_tools
 from app.tools.knowledge.tools import register_knowledge_tools
 from app.tools.knowledge.advanced_tools import register_advanced_knowledge_tools
 from app.tools.knowledge.import_tools import register_import_tools
@@ -25,6 +26,7 @@ def register_all_tools(registry: ToolRegistry, skill_manager: SkillManager) -> N
     register_summary_tool(registry)
     register_user_memory_tools(registry)
     register_skill_tools(registry, skill_manager)
+    register_context_tools(registry)
 
 
 def build_agent_runtime(checkpointer: BaseCheckpointSaver):

@@ -6,12 +6,19 @@ from collections.abc import Sequence
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.agent.context import AgentContext
+from app.agent.state import ContextSummary
+
+
+def format_context_summary(summary: ContextSummary) -> str:
+    return json.dumps({"摘要": summary["text"], "可回读的工具结果引用": summary["references"]}, ensure_ascii=False)
 
 
 def build_model_messages(
     system_message: SystemMessage,
     history: Sequence[BaseMessage],
     context: AgentContext | None,
+    *,
+    summary: ContextSummary | None = None,
 ) -> list[BaseMessage]:
     """保留历史顺序，仅在模型请求的副本中装入附件数据。"""
     messages = list(history)
@@ -84,4 +91,7 @@ def build_model_messages(
                     {"type": "file", "file_id": file_id},
                 ])
             messages[last_user] = user_message.model_copy(update={"content": parts})
-    return [system_message, *messages]
+    prefix: list[BaseMessage] = [system_message]
+    if summary:
+        prefix.append(HumanMessage(f"以下是已压缩的会话历史资料，请结合原始消息继续当前对话。\n{format_context_summary(summary)}"))
+    return [*prefix, *messages]
