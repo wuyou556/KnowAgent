@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import sys
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +15,7 @@ from app.config.models import get_chat_model_settings, get_vlm_settings
 from app.agent.checkpointer import open_checkpointer
 from app.bootstrap.agent import build_agent_runtime
 from app.llm.client import create_knowledge_organizer_model
+from app.services.agent_runs import AgentRunManager, agent_process_guard
 from app.services.document_parsing.document_parser import DocumentParser
 from app.services.document_parsing.mineru_parser import MinerUParser
 from app.services.document_parsing.vlm_parser import VLMParser
@@ -29,7 +30,9 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with open_checkpointer(get_checkpoint_settings()) as checkpointer:
+    async with AsyncExitStack() as stack:
+        stack.enter_context(agent_process_guard())
+        checkpointer = await stack.enter_async_context(open_checkpointer(get_checkpoint_settings()))
         graph = build_agent_runtime(checkpointer)
         import_graph = build_knowledge_import_graph(
             checkpointer=checkpointer, model_factory=create_knowledge_organizer_model,
@@ -39,13 +42,18 @@ async def lifespan(app: FastAPI):
             ),
         )
         graph.document_import_graph = import_graph
+        runs = AgentRunManager(graph)
+        runs.recover()
         app.state.agent_checkpointer = checkpointer
         app.state.agent_graph = graph
         app.state.document_import_graph = import_graph
+        app.state.agent_runs = runs
         try:
             yield
         finally:
-            # 先撤下 Graph，再退出 Checkpointer 上下文关闭连接。
+            # 先停止后台运行，再关闭检查点连接。
+            await runs.close()
+            del app.state.agent_runs
             del app.state.document_import_graph
             del app.state.agent_graph
             del app.state.agent_checkpointer

@@ -18,12 +18,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.agent.context import AgentContext
+from app.services.agent_runs import AgentRunManager
 from app.agent.graph import build_graph
 from app.api.v1.chat import get_conversation_service, router
 from app.config.base import get_database_settings
 from app.crud.agent import acquire_agent_session_lock
 from app.database import Base
-from app.models.agent import AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
+from app.models.agent import AgentRun, AgentRunEvent, AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
 from app.models.auth import User
 from app.services import document_import_application_service, knowledge_service
 from app.services.conversation_service import ConversationService
@@ -49,7 +50,7 @@ def chat_data(tmp_path, monkeypatch):
     def foreign_keys(connection, _):
         connection.execute("PRAGMA foreign_keys=ON")
 
-    Base.metadata.create_all(engine, tables=[User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__])
+    Base.metadata.create_all(engine, tables=[AgentRun.__table__, AgentRunEvent.__table__, User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__])
     sessions = sessionmaker(bind=engine)
     user_id, other_user = uuid4(), uuid4()
     with sessions() as db:
@@ -81,6 +82,7 @@ def setup_graph(data, *responses):
     saver = InMemorySaver()
     graph = build_graph(model, registry=registry, checkpointer=saver)
     data.api.state.agent_graph = graph
+    data.api.state.agent_runs = AgentRunManager(graph, sessionmaker(bind=data.db.get_bind()))
     data.api.state.agent_checkpointer = saver
     return model, graph, saver
 
@@ -102,7 +104,9 @@ async def test_upload_uses_image_message_for_main_model_and_tool_loop(chat_data)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=data.api), base_url="http://test") as client:
         response = await client.post("/agent/chat", data={"session_id": str(data.session_id), "turn_id": str(uuid4()), "message": "这是什么颜色？"},
                                      files={"file": ("测试.png", png(), "image/png")})
-        assert response.status_code == 200 and "图中是红色" in response.text
+        assert response.status_code == 202, response.text
+        stream = await client.get(f"/agent/runs/{response.json()['run_id']}/events")
+        assert "图中是红色" in stream.text and "agent_completed" in stream.text
         history = (await client.get(f"/agent/sessions/{data.session_id}/messages")).json()
         question = history["messages"][0]
         assert question["content_parts"][0] == {"type": "text", "text": "这是什么颜色？"}
@@ -270,7 +274,7 @@ async def test_session_delete_rejects_running_turn_in_postgres(chat_data):
         db.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(get_database_settings().DATABASE_URL, connect_args={"options": f"-c search_path={schema}"})
     try:
-        Base.metadata.create_all(engine, tables=[User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__])
+        Base.metadata.create_all(engine, tables=[AgentRun.__table__, AgentRunEvent.__table__, User.__table__, AgentSession.__table__, AgentMessage.__table__, ConversationSummaryProposal.__table__, DocumentImportTask.__table__])
         user_id = uuid4()
         with sessionmaker(bind=engine)() as db:
             db.add(User(id=user_id, username="会话用户", password_hash="test"))

@@ -54,6 +54,9 @@
                 class="agent-message-image" :src="agentMessageImageUrl(sessionId, message.message_id)"
                 :alt="message.attachment?.filename || '消息图片'" loading="lazy" />
               <span v-else-if="message.attachment" class="agent-message-attachment">📎 {{ message.attachment.filename }}</span>
+              <AgentDraftCard v-if="message.draft" v-model:markdown="message.draft.markdown" :draft="message.draft"
+                :summary="!!message.summary_proposal" :saving="savingDraftId === message.draft.task_id"
+                @save="saveMessageDraft(message)" @confirm="confirmMessageDraft(message)" />
             </div>
             <span class="agent-user-avatar" aria-hidden="true">我</span>
           </template>
@@ -69,17 +72,14 @@
                 <button type="button" :disabled="!!savingDraftId || message.status !== 'complete'" @click="generateMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在生成…' : message.summaryError ? '重试生成知识草稿' : '生成知识草稿' }}</button>
                 <p v-if="message.summaryError" role="alert">{{ message.summaryError }}</p>
               </section>
-              <section v-if="message.draft" class="message-draft-card" :aria-label="message.summary_proposal ? '会话知识草稿' : '文档解析草稿'">
-                <header><strong>{{ message.summary_proposal ? '会话知识草稿' : '文档结构草稿' }}</strong><span>版本 {{ message.draft.revision }} · {{ message.draft.status === 'awaiting_review' ? '待检查' : message.draft.status }}</span></header>
-                <textarea v-model="message.draft.markdown" aria-label="编辑 Markdown 草稿" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id"></textarea>
-                <p v-if="message.draft.error" role="alert">{{ message.draft.error }}</p>
-                <div class="message-draft-card__actions"><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="saveMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在保存…' : '保存草稿' }}</button><button type="button" :disabled="!['awaiting_review', 'failed'].includes(message.draft.status) || savingDraftId === message.message_id" @click="confirmMessageDraft(message)">确认入库</button></div>
-              </section>
+              <AgentDraftCard v-if="message.draft" v-model:markdown="message.draft.markdown" :draft="message.draft"
+                :summary="!!message.summary_proposal" :saving="savingDraftId === message.draft.task_id"
+                @save="saveMessageDraft(message)" @confirm="confirmMessageDraft(message)" />
               <p v-if="message.status === 'running' && !message.content" class="agent-thinking" role="status">正在思考…</p>
               <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">
                 {{ message.error || '回答未完成，请稍后重试。' }}
-                <span>{{ canRetryTurn(message) ? '可以使用原轮次重试，避免重复执行。' : '重新填写并发送会作为新一轮处理。' }}</span>
-                <button v-if="canRetryTurn(message)" type="button" :disabled="sending" @click="retryTurn(index)">重试本轮</button>
+                <span>{{ message.resumeRun ? '可重新连接并查看本轮执行结果。' : canRetryTurn(message) ? '可以使用原轮次重试。' : '重新填写并发送会作为新一轮处理。' }}</span>
+                <button v-if="canRetryTurn(message)" type="button" :disabled="sending" @click="retryTurn(index)">{{ message.resumeRun ? '重新连接' : '重试本轮' }}</button>
                 <button type="button" :disabled="sending" @click="restoreDraft(index)">重新填写</button>
               </div>
             </div>
@@ -106,12 +106,13 @@
 <script setup lang="ts">
 import { auth } from '../features/auth/session'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import AgentDraftCard from '../components/agent/AgentDraftCard.vue'
 import AppIcon from '../components/common/AppIcon.vue'
 import AppNav from '../components/navigation/AppNav.vue'
-import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, streamAgentChat, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
+import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, getAgentMessage, getAgentDraft, getLatestAgentRun, submitAgentChat, subscribeAgentRun, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
-import type { AgentSessionListItem, ChatMessage } from '../features/agent/types'
+import type { AgentRun, AgentSessionListItem, ChatMessage } from '../features/agent/types'
 import mascot from '../assets/agent/assistant-mascot.png'
 import grain from '../assets/agent/paper-grain.svg'
 import corners from '../assets/agent/chat-paper-corners.svg'
@@ -231,7 +232,8 @@ async function removeSession() {
   }
 }
 async function selectSession(session: AgentSessionListItem) {
-  if (sending.value || loadingHistory.value || session.session_id === sessionId.value) { sessionPanelOpen.value = false; return }
+  if (loadingHistory.value || session.session_id === sessionId.value) { sessionPanelOpen.value = false; return }
+  chatController?.abort(); chatController = undefined; sending.value = false
   sessionPanelOpen.value = false; moreOpen.value = false; sessionId.value = session.session_id; saveSession(session.session_id); messages.value = []; await loadHistory()
 }
 async function loadHistory() {
@@ -242,10 +244,23 @@ async function loadHistory() {
   selectedFile.value = null
   loadingHistory.value = true; historyError.value = ''
   try {
-    const result = await getAgentHistory(sessionId.value, current.signal)
+    const id = sessionId.value
+    const run = await getLatestAgentRun(id, current.signal)
+    const result = await getAgentHistory(id, current.signal)
     if (disposed || current.signal.aborted) return
     messages.value = result.messages.map((message) => ({ ...message, status: message.role === 'assistant' ? 'complete' : undefined }))
     hasMore.value = result.has_more; nextCursor.value = result.next_cursor
+    if (run && !messages.value.some((message) => message.role === 'assistant' && message.turn_id === run.turn_id)) {
+      if (run.is_compaction) void watchCompaction(run)
+      else {
+        const userIndex = messages.value.findIndex((message) => message.message_id === run.message_id)
+        if (userIndex >= 0) {
+          const answer: ChatMessage = { role: 'assistant', content: '', turn_id: run.turn_id, status: 'running', tools: [], canRetryPdf: /\.pdf$/i.test(messages.value[userIndex]?.attachment?.filename ?? '') }
+          messages.value.splice(userIndex + 1, 0, answer)
+          void watchTurn(messages.value[userIndex + 1]!, run)
+        }
+      }
+    }
     followBottom = true; await nextTick(); scrollToBottom()
   } catch (error) {
     if (!disposed && !current.signal.aborted) historyError.value = error instanceof Error ? error.message : '请稍后重试。'
@@ -297,73 +312,117 @@ async function send() {
   }
   messages.value.push({ role: 'user', content: prompt, turn_id: turnId, attachment: file ? { filename: file.name, size: file.size } : null }); messages.value.push({ role: 'assistant', content: '', turn_id: turnId, status: 'running', tools: [] })
   const answer = messages.value[messages.value.length - 1]!
-  if (file && /\.pdf$/i.test(file.name)) answer.retryPdf = file
+  if (file && /\.pdf$/i.test(file.name)) { answer.retryPdf = file; answer.canRetryPdf = true }
   await runTurn(answer, prompt, turnId, file)
 }
-async function runCompaction(turnId: string) {
-  sending.value = true
-  compactionStatus.value = '正在压缩上下文…'
+async function watchCompaction(run: AgentRun) {
   const current = new AbortController()
   chatController = current
+  sending.value = true
+  compactionStatus.value = '正在压缩上下文…'
   try {
-    await streamAgentChat(sessionId.value, turnId, '/compact', (event) => {
-      if (event.type === 'agent_completed') compactionStatus.value = event.data.final_response
-      if (event.type === 'agent_error') compactionError.value = event.data.message
+    await subscribeAgentRun(run.run_id, (event) => {
+      if (event.type === 'agent_completed') compactionStatus.value = event.data.final_response ?? '上下文已压缩。'
+      if (event.type === 'agent_error') { compactionStatus.value = ''; compactionError.value = event.data.message }
     }, current.signal)
   } catch (error) {
     if (!disposed && !current.signal.aborted) {
+      compactionStatus.value = ''
       compactionError.value = error instanceof Error ? error.message : '上下文压缩失败，请稍后重试。'
     }
-  } finally {
-    if (chatController === current) {
-      chatController = undefined
-      sending.value = false
+  } finally { if (chatController === current) { chatController = undefined; sending.value = false } }
+}
+async function runCompaction(turnId: string) {
+  const current = new AbortController()
+  chatController = current
+  sending.value = true
+  try {
+    const run = await submitAgentChat(sessionId.value, turnId, '/compact', undefined, current.signal)
+    if (!disposed && !current.signal.aborted) await watchCompaction(run)
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) compactionError.value = error instanceof Error ? error.message : '上下文压缩失败，请稍后重试。'
+  } finally { if (chatController === current) { chatController = undefined; sending.value = false } }
+}
+async function watchTurn(answer: ChatMessage, run: AgentRun, current = new AbortController()) {
+  const id = sessionId.value
+  chatController = current
+  sending.value = true
+  answer.runId = run.run_id; answer.resumeRun = run
+  answer.content = ''; answer.status = 'running'; answer.error = undefined; answer.tools = []
+  let completedId: string | undefined
+  let recoveredDraftId: string | undefined
+  try {
+    await subscribeAgentRun(run.run_id, (event) => {
+      if (disposed || current.signal.aborted) return
+      if (event.type === 'agent_completed') completedId = event.data.message_id
+      else {
+        applyAgentEvent(answer, event)
+        if (event.type === 'agent_error') recoveredDraftId = event.data.draft_task_id
+      }
+      scrollToBottom()
+    }, current.signal)
+    if (completedId) {
+      const saved = await getAgentMessage(id, completedId, current.signal)
+      if (!disposed && !current.signal.aborted) {
+        const user = messages.value.find((message) => message.message_id === run.message_id)
+        if (user?.draft && user.draft.task_id === saved.draft?.task_id) user.draft = null
+        Object.assign(answer, saved, { status: 'complete', retryPdf: undefined })
+      }
     }
-  }
+    if (recoveredDraftId) {
+      const user = messages.value.find((message) => message.message_id === run.message_id)
+      if (user && user.draft?.task_id !== recoveredDraftId) {
+        const draft = await getAgentDraft(id, recoveredDraftId, current.signal)
+        if (!disposed && !current.signal.aborted) user.draft = draft
+      }
+    }
+    if (!disposed && !current.signal.aborted) answer.resumeRun = undefined
+  } catch (error) {
+    if (!disposed && !current.signal.aborted) {
+      answer.status = 'failed'
+      answer.error = error instanceof Error ? error.message : '连接已断开，请重新连接。'
+    }
+  } finally { if (chatController === current) { chatController = undefined; sending.value = false }; scrollToBottom() }
 }
 async function runTurn(answer: ChatMessage, text: string, turnId: string, file?: File) {
   if (sending.value) return
-  answer.content = ''; answer.status = 'running'; answer.error = undefined; answer.errorCode = undefined; answer.tools = []; sending.value = true
+  answer.status = 'running'; answer.error = undefined; answer.errorCode = undefined; sending.value = true
   const current = new AbortController(); chatController = current
   scrollToBottom()
   try {
-    await streamAgentChat(sessionId.value, turnId, text, file, (event) => {
-      if (event.type === 'agent_started' && event.data.message_id && file && /\.(png|jpe?g)$/i.test(file.name)) {
-        const user = messages.value.find((message) => message.role === 'user' && message.turn_id === turnId)
-        if (user) {
-          user.message_id = event.data.message_id
-          user.uploadedImage = true
-        }
-      }
-      applyAgentEvent(answer, event)
-      if (event.type === 'agent_completed') answer.retryPdf = undefined
-      scrollToBottom()
-    }, current.signal)
+    const run = await submitAgentChat(sessionId.value, turnId, text, file, current.signal, answer.canRetryPdf ? answer.runId : undefined)
+    if (disposed || current.signal.aborted) return
+    const user = messages.value.find((message) => message.role === 'user' && message.turn_id === turnId)
+    if (user && run.message_id) {
+      user.message_id = run.message_id
+      if (file && /\.(png|jpe?g)$/i.test(file.name)) user.uploadedImage = true
+    }
+    await watchTurn(answer, run, current)
   } catch (error) {
     if (!disposed && !current.signal.aborted) {
-      if (file && error instanceof AgentApiError && error.status === 400) {
+      if (error instanceof AgentApiError && (error.status === 400 || error.status === 409) && !answer.runId) {
         messages.value = messages.value.filter((message) => message.turn_id !== turnId)
         draft.value = text
-        selectedFile.value = file
+        selectedFile.value = file ?? null
         attachmentError.value = error.message
         return
       }
       answer.status = 'failed'
       answer.error = error instanceof Error ? error.message : '请求失败，请稍后重试。'
-      answer.errorCode = error instanceof AgentApiError && error.status === 409 ? 'AGENT_TURN_CONFLICT' : undefined
+      answer.errorCode = error instanceof AgentApiError ? error.code : undefined
     }
-  }
-  finally { if (chatController === current) chatController = undefined; if (!disposed) { sending.value = false }; scrollToBottom() }
+  } finally { if (chatController === current) { chatController = undefined; sending.value = false }; scrollToBottom() }
 }
 function canRetryTurn(answer: ChatMessage) {
-  if (answer.retryPdf) return answer.errorCode !== 'AGENT_TURN_CONFLICT'
-  return !['AGENT_ERROR', 'MESSAGE_PERSISTENCE_ERROR', 'AGENT_TURN_CONFLICT', 'AGENT_IMAGE_UNAVAILABLE', 'AGENT_PDF_UNAVAILABLE'].includes(answer.errorCode || '')
+  if (answer.resumeRun) return true
+  return answer.errorCode !== 'AGENT_TURN_CONFLICT' && (answer.canRetryPdf || !!answer.retryPdf)
 }
 async function retryTurn(index: number) {
   const answer = messages.value[index]
   const user = messages.value[index - 1]
   if (!answer || answer.role !== 'assistant' || !answer.turn_id || !user || user.role !== 'user') return
-  await runTurn(answer, user.content, answer.turn_id, answer.retryPdf)
+  if (answer.resumeRun) await watchTurn(answer, answer.resumeRun)
+  else await runTurn(answer, user.content, answer.turn_id, answer.retryPdf)
 }
 async function generateMessageDraft(message: ChatMessage) {
   if (!message.message_id || !message.summary_proposal || savingDraftId.value || message.draft) return
@@ -378,8 +437,8 @@ async function generateMessageDraft(message: ChatMessage) {
   } finally { savingDraftId.value = null }
 }
 async function confirmMessageDraft(message: ChatMessage) {
-  if (!message.message_id || !message.draft || savingDraftId.value) return
-  savingDraftId.value = message.message_id
+  if (!message.draft || savingDraftId.value) return
+  savingDraftId.value = message.draft.task_id
   try {
     const saved = await confirmAgentDraft(sessionId.value, message.draft.task_id, message.draft.revision)
     message.draft.markdown = saved.markdown
@@ -393,8 +452,8 @@ async function confirmMessageDraft(message: ChatMessage) {
 }
 
 async function saveMessageDraft(message: ChatMessage) {
-  if (!message.message_id || !message.draft || savingDraftId.value) return
-  savingDraftId.value = message.message_id
+  if (!message.draft || savingDraftId.value) return
+  savingDraftId.value = message.draft.task_id
   try {
     const saved = await updateAgentDraft(sessionId.value, message.draft.task_id, message.draft.markdown, message.draft.revision)
     message.draft.markdown = saved.markdown
@@ -429,10 +488,6 @@ onBeforeUnmount(() => { disposed = true; historyController?.abort(); olderContro
 .agent-message-image { display:block; max-width:min(100%, 420px); max-height:360px; margin:6px 0; border-radius:10px; object-fit:contain; }
 .agent-message-attachment { display:block; margin-bottom:8px; padding:7px 10px; border-radius:9px; background:rgba(255,255,255,.6); font-size:12px; }
 .message-draft-card { display:grid; gap:10px; margin-top:16px; padding:14px; border:1px solid var(--ka-border); border-radius:14px; background:var(--ka-surface); }
-.message-draft-card header { display:flex; justify-content:space-between; gap:12px; align-items:center; }
-.message-draft-card header span { color:var(--ka-text-muted); font-size:12px; }
-.message-draft-card textarea { min-height:220px; width:100%; resize:vertical; padding:12px; border:1px solid var(--ka-border); border-radius:10px; background:#fffdf9; font:13px/1.7 Consolas,monospace; }
-.message-draft-card__actions { display:flex; justify-content:flex-end; gap:8px; }
 .message-draft-card button { justify-self:end; padding:8px 14px; border:0; border-radius:10px; color:white; background:var(--ka-primary); }
 .message-draft-card button:disabled { opacity:.5; cursor:not-allowed; }
 .agent-attachment-picker { position:relative; display:inline-flex; width:40px; height:40px; align-items:center; justify-content:center; border-radius:50%; color:var(--ka-text-secondary); cursor:pointer; }.agent-attachment-picker:hover,.agent-attachment-picker:focus-within { color:var(--ka-primary-hover); background:var(--ka-primary-soft); }.agent-attachment-picker:focus-within { outline:2px solid var(--ka-primary); outline-offset:2px; }.agent-attachment-picker.is-disabled { opacity:.5; cursor:not-allowed; }.agent-attachment-picker input { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

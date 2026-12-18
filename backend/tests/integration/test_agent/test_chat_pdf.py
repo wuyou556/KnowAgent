@@ -65,6 +65,8 @@ def pdf_files(monkeypatch):
     def files():
         return chat_pdf.ChatPdfFiles(transport=httpx.MockTransport(handler))
 
+    from app.services import agent_runs
+    monkeypatch.setattr(agent_runs, "ChatPdfFiles", files)
     monkeypatch.setattr(conversation_service, "ChatPdfFiles", files)
     monkeypatch.setattr(import_tools, "ChatPdfFiles", files)
     return calls, stored, controls
@@ -74,10 +76,16 @@ def client(data):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=data.api), base_url="http://test")
 
 
-async def upload(http, data, pdf, *, turn_id=None):
+async def upload(http, data, pdf, *, turn_id=None, retry_run_id=None):
     return await http.post("/agent/chat", data={
         "session_id": str(data.session_id), "turn_id": str(turn_id or uuid4()), "message": "说明 PDF 内容",
+        **({"retry_run_id": retry_run_id} if retry_run_id else {}),
     }, files={"file": ("课件.pdf", pdf, "application/pdf")})
+
+
+async def events(http, response):
+    assert response.status_code == 202, response.text
+    return await http.get(f"/agent/runs/{response.json()['run_id']}/events")
 
 
 def file_blocks(messages):
@@ -108,12 +116,14 @@ async def test_upload_routes_provider_file_in_user_message_and_keeps_id_private(
         turn_id = uuid4()
         contents = make_pdf(20)
         response = await upload(http, data, contents, turn_id=turn_id)
-        assert response.status_code == 200 and "已读取" in response.text
+        stream = await events(http, response)
+        assert "已读取" in stream.text and "agent_completed" in stream.text
         history = await http.get(f"/agent/sessions/{data.session_id}/messages")
         assert history.json()["messages"][0]["attachment"]["filename"] == "课件.pdf"
         assert "file-api-" not in response.text + history.text
         replay = await upload(http, data, contents, turn_id=turn_id)
-        assert "已读取" in replay.text
+        assert replay.json()["run_id"] == response.json()["run_id"]
+        assert "已读取" in (await events(http, replay)).text
     assert pdf_files[0] == ["POST"] and len(model.calls) == 1
     assert file_blocks(model.calls[0]) == [("human", {"type": "file", "file_id": "file-api-pdf-1"})]
     payload = create_chat_model()._get_request_payload(model.calls[0])
@@ -146,14 +156,15 @@ async def test_history_pdf_refreshes_expired_file_only_after_selection(chat_data
 
 
 @pytest.mark.asyncio
-async def test_pdf_provider_failure_cleans_unbound_upload(chat_data, pdf_files):
+async def test_pdf_provider_failure_preserves_bound_upload_for_retry(chat_data, pdf_files):
     model, _, _ = setup_graph(chat_data)
     pdf_files[2]["upload_status"] = 504
     async with client(chat_data) as http:
         response = await upload(http, chat_data, make_pdf())
-    assert response.status_code == 503 and "暂时无法处理" in response.json()["message"]
-    assert model.calls == [] and not list(chat_data.root.rglob("*.pdf"))
-    assert chat_data.db.scalars(select(AgentMessage)).all() == []
+        stream = await events(http, response)
+    assert "AGENT_PDF_UNAVAILABLE" in stream.text
+    assert model.calls == [] and len(list(chat_data.root.rglob("*.pdf"))) == 1
+    assert [row.role for row in chat_data.db.scalars(select(AgentMessage))] == ["user"]
 
 
 @pytest.mark.asyncio
@@ -183,9 +194,10 @@ async def test_retry_reuses_remote_id_and_removes_failed_attempt_tail(chat_data,
     async with client(data) as http:
         turn_id, contents = uuid4(), make_pdf()
         failed = await upload(http, data, contents, turn_id=turn_id)
-        assert "agent_error" in failed.text and "当前会话中找不到这份 PDF" in failed.text
-        response = await upload(http, data, contents, turn_id=turn_id)
-        assert "重试成功" in response.text
+        failed_events = await events(http, failed)
+        assert "agent_error" in failed_events.text and "当前会话中找不到这份 PDF" in failed_events.text
+        response = await upload(http, data, contents, turn_id=turn_id, retry_run_id=failed.json()["run_id"])
+        assert "重试成功" in (await events(http, response)).text
     assert pdf_files[0] == ["POST", "GET"]
     assert len(model.calls) == 2
     assert not any(isinstance(msg, ToolMessage) for msg in model.calls[1])

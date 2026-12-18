@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -13,21 +16,17 @@ from app.agent.graph import build_graph
 from app.api.v1.chat import get_conversation_service, router
 from app.exceptions import ConflictError, NotFoundError
 from app.schemas.chat import HistoryResponse, SessionResponse
-from app.services.conversation_service import PreparedTurn
+from app.database import Base
+from app.models.agent import AgentMessage, AgentRun, AgentRunEvent, AgentSession, ConversationSummaryProposal, DocumentImportTask
+from app.models.auth import User
+from app.services.agent_runs import AgentRunManager
+from app.services.conversation_service import ConversationService
 from tests.integration.test_agent.agent_fakes import FailingFakeChatModel, make_llm
 
 
 class FakeConversationService:
     def __init__(self, history=None):
         self.history = history
-
-    def prepare_turn(self, session_id, turn_id, content):
-        return PreparedTurn(session_id, turn_id, content)
-
-    async def stream_turn(self, graph, prepared):
-        from app.agent.service import stream_agent
-        async for event in stream_agent(graph, str(prepared.session_id), prepared.message, UUID("00000000-0000-0000-0000-000000000001")):
-            yield event
 
     def create_session(self, title):
         now = datetime.now(timezone.utc)
@@ -49,8 +48,36 @@ def _app_with_graph(graph=None, service=None):
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_conversation_service] = lambda: service or FakeConversationService()
     if graph is not None:
-        app.state.agent_graph = graph
+        app.state.agent_runs = graph
     return app
+
+
+def _chat_app(graph):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[User.__table__, AgentSession.__table__, AgentMessage.__table__,
+        AgentRun.__table__, AgentRunEvent.__table__, DocumentImportTask.__table__, ConversationSummaryProposal.__table__])
+    factory = sessionmaker(bind=engine)
+    user_id = uuid4()
+    with factory() as db:
+        db.add(User(id=user_id, username="用户", password_hash="hash"))
+        db.flush()
+        session_id = ConversationService(db, user_id).create_session("测试").session_id
+    app = _app_with_graph(AgentRunManager(graph, factory))
+
+    def conversation():
+        with factory() as db:
+            service = ConversationService(db, user_id)
+            yield service
+
+    app.dependency_overrides[get_conversation_service] = conversation
+    return TestClient(app), session_id
+
+
+def _execute(client, payload, **kwargs):
+    response = client.post("/api/v1/agent/chat", **({"json": payload} if not kwargs else {"data": payload, **kwargs}))
+    assert response.status_code == 202, response.text
+    run = response.json()
+    return run, client.get(f"/api/v1/agent/runs/{run['run_id']}/events")
 
 
 def _sse_records(response):
@@ -101,69 +128,41 @@ def test_list_sessions_maps_database_failure_to_service_unavailable():
     assert response.json()["error_code"] == "AGENT_SESSION_STORE_UNAVAILABLE"
 
 
-def test_chat_returns_sse_events_for_post_request():
+def test_chat_returns_run_and_subscribes_to_persisted_events():
     graph = build_graph(make_llm([AIMessage(content="你好 世界")]))
-    response = TestClient(_app_with_graph(graph)).post("/api/v1/agent/chat", json=_payload())
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    records = _sse_records(response)
-    assert records[0] == ("agent_started", {})
-    assert records[-1] == ("agent_completed", {"final_response": "你好 世界"})
+    client, session_id = _chat_app(graph)
+    with client:
+        run, response = _execute(client, _payload(session_id))
+        assert response.headers["content-type"].startswith("text/event-stream")
+        records = _sse_records(response)
+        assert records[0] == ("agent_started", {"message_id": run["message_id"]})
+        name, result = records[-1]
+        assert name == "agent_completed" and result.keys() == {"message_id"}
+        message = client.get(f"/api/v1/agent/sessions/{session_id}/messages/{result['message_id']}")
+        assert message.json()["content"] == "你好 世界"
 
 
-def test_chat_stages_attachment_for_requested_session():
-    class AttachmentService(FakeConversationService):
-        class knowledge:
-            MAX_FILE_SIZE = 1024
+def test_chat_passes_attachment_to_manager_and_accepts_empty_message():
+    class Manager:
+        async def submit(self, service, body, upload):
+            assert service is marker
+            assert upload == ("测试.md", b"content")
+            self.body = body
+            return {"run_id": uuid4(), "turn_id": body.turn_id, "message_id": uuid4(),
+                    "status": "queued", "last_seq": 0, "is_compaction": False}
 
-        async def stage_attachment(self, session_id, filename, content):
-            self.staged = (session_id, filename, content)
-            return object()
-
-        def prepare_turn(self, session_id, turn_id, content, attachment):
-            assert attachment is not None
-            return PreparedTurn(session_id, turn_id, content)
-
-        async def stream_turn(self, graph, prepared):
-            yield {"type": "agent_completed", "final_response": "完成"}
-
-    service = AttachmentService()
-    payload = _payload()
-    response = TestClient(_app_with_graph(object(), service)).post(
-        "/api/v1/agent/chat",
-        data=payload,
-        files={"file": ("测试.md", b"content", "text/markdown")},
-    )
-
-    assert response.status_code == 200
-    assert service.staged == (UUID(payload["session_id"]), "测试.md", b"content")
-    assert _sse_records(response)[-1] == ("agent_completed", {"final_response": "完成"})
-
-
-def test_chat_accepts_attachment_without_message():
-    class AttachmentService(FakeConversationService):
-        class knowledge:
-            MAX_FILE_SIZE = 1024
-
-        async def stage_attachment(self, session_id, filename, content):
-            return object()
-
-        def prepare_turn(self, session_id, turn_id, content, attachment):
-            self.content = content
-            return PreparedTurn(session_id, turn_id, content)
-
-        async def stream_turn(self, graph, prepared):
-            yield {"type": "agent_completed", "final_response": "请问如何处理附件？"}
-
-    service = AttachmentService()
-    client = TestClient(_app_with_graph(object(), service))
-    for message in (None, "", "   "):
-        data = {"session_id": str(uuid4()), "turn_id": str(uuid4())}
-        if message is not None:
-            data["message"] = message
-        response = client.post("/api/v1/agent/chat", data=data, files={"file": ("测试.md", b"content")})
-        assert response.status_code == 200
-        assert service.content == (message or "")
+    manager, marker = Manager(), FakeConversationService()
+    with TestClient(_app_with_graph(manager, marker)) as client:
+        for message in (None, "", "   "):
+            payload = _payload()
+            if message is None:
+                del payload["message"]
+            else:
+                payload["message"] = message
+            response = client.post("/api/v1/agent/chat", data=payload, files={"file": ("测试.md", b"content")})
+            assert response.status_code == 202
+            assert str(manager.body.session_id) == payload["session_id"]
+            assert manager.body.message == (message or "")
 
 
 def test_chat_rejects_missing_or_blank_message_without_attachment():
@@ -177,13 +176,12 @@ def test_chat_rejects_missing_or_blank_message_without_attachment():
 
 
 def test_chat_uses_shared_graph_and_same_session_checkpoint():
-    session_id = uuid4()
     llm = make_llm([AIMessage(content="第一轮"), AIMessage(content="第二轮")])
     graph = build_graph(llm, checkpointer=InMemorySaver())
-    client = TestClient(_app_with_graph(graph))
-    first = client.post("/api/v1/agent/chat", json=_payload(session_id, "问题一"))
-    second = client.post("/api/v1/agent/chat", json=_payload(session_id, "问题二"))
-    assert first.status_code == second.status_code == 200
+    client, session_id = _chat_app(graph)
+    with client:
+        _execute(client, _payload(session_id, "问题一"))
+        _execute(client, _payload(session_id, "问题二"))
     assert [m.content for m in llm.calls[1] if isinstance(m, (HumanMessage, AIMessage))] == ["问题一", "第一轮", "问题二"]
 
 
@@ -194,17 +192,13 @@ def test_chat_requires_turn_id_and_uuid_session():
 
 
 def test_chat_returns_not_found_and_turn_conflict_before_sse():
-    class MissingService(FakeConversationService):
-        def prepare_turn(self, *args):
-            raise NotFoundError("session missing")
-
-    class ConflictService(FakeConversationService):
-        def prepare_turn(self, *args):
-            raise ConflictError("turn incomplete")
-
-    graph = build_graph(make_llm([AIMessage(content="unused")]))
-    missing = TestClient(_app_with_graph(graph, MissingService())).post("/api/v1/agent/chat", json=_payload())
-    conflict = TestClient(_app_with_graph(graph, ConflictService())).post("/api/v1/agent/chat", json=_payload())
+    graph = build_graph(make_llm([AIMessage(content="完成")]))
+    client, session_id = _chat_app(graph)
+    with client:
+        missing = client.post("/api/v1/agent/chat", json=_payload())
+        payload = _payload(session_id)
+        _execute(client, payload)
+        conflict = client.post("/api/v1/agent/chat", json=payload | {"message": "其他内容"})
     assert missing.status_code == 404
     assert missing.json()["error_code"] == "AGENT_SESSION_NOT_FOUND"
     assert conflict.status_code == 409
@@ -225,7 +219,9 @@ def test_chat_does_not_leak_tool_arguments_or_raw_results():
         AIMessage(content="", tool_calls=[{"name": "secret_tool", "args": {"secret": "raw-secret-arg"}, "id": "c1"}]),
         AIMessage(content="完成"),
     ]), registry)
-    response = TestClient(_app_with_graph(graph)).post("/api/v1/agent/chat", json=_payload(message="执行"))
+    client, session_id = _chat_app(graph)
+    with client:
+        _, response = _execute(client, _payload(session_id, "执行"))
     assert response.status_code == 200
     assert "raw-secret-arg" not in response.text and "raw-secret-result" not in response.text
     assert ("tool_started", {"tool": "安全工具", "call_id": "c1"}) in _sse_records(response)
@@ -259,24 +255,30 @@ def test_missing_graph_returns_service_unavailable():
 
 def test_agent_error_is_sent_as_sse_without_completion():
     graph = build_graph(FailingFakeChatModel(messages=iter([]), calls=[], bound_tools=[]))
-    response = TestClient(_app_with_graph(graph)).post("/api/v1/agent/chat", json=_payload(message="失败"))
+    client, session_id = _chat_app(graph)
+    with client:
+        _, response = _execute(client, _payload(session_id, "失败"))
     records = _sse_records(response)
     assert records[-1][0] == "agent_error"
     assert not any(event == "agent_completed" for event, _ in records)
 
 
 def test_unknown_custom_events_are_not_forwarded(monkeypatch):
-    import app.agent.service as agent_service
+    import app.services.conversation_service as service_module
 
-    async def fake_stream(*args):
+    async def fake_stream(*args, **kwargs):
         yield {"type": "unknown", "args": "secret"}
         yield {"type": "tool_started", "tool": "工具", "call_id": "c1", "args": "secret"}
         yield {"type": "agent_completed", "final_response": "done", "raw_result": "secret"}
 
-    monkeypatch.setattr(agent_service, "stream_agent", fake_stream)
-    response = TestClient(_app_with_graph(object())).post("/api/v1/agent/chat", json=_payload(message="hi"))
+    monkeypatch.setattr(service_module, "stream_agent", fake_stream)
+    client, session_id = _chat_app(object())
+    with client:
+        _, response = _execute(client, _payload(session_id, "你好"))
     assert "secret" not in response.text
-    assert _sse_records(response) == [("tool_started", {"tool": "工具", "call_id": "c1"}), ("agent_completed", {"final_response": "done"})]
+    records = _sse_records(response)
+    assert records[0] == ("tool_started", {"tool": "工具", "call_id": "c1"})
+    assert records[1][0] == "agent_completed" and records[1][1].keys() == {"message_id"}
 
 
 def test_history_validates_limit_and_forwards_cursor():

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import AsyncIterator
 from uuid import UUID, uuid4
 
+from langchain_core.messages import ToolMessage
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from app.crud.agent import (
     create_agent_message,
     create_agent_session,
     get_agent_session,
+    get_agent_message,
     get_turn_messages,
     list_agent_messages,
     list_agent_sessions_page,
@@ -25,7 +27,7 @@ from app.crud.agent import (
 )
 from app.crud.conversation_summary import load_summary_batch
 from app.exceptions import ConflictError, NotFoundError
-from app.models.agent import AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
+from app.models.agent import AgentMessage, AgentRun, AgentSession, ConversationSummaryProposal, DocumentImportTask
 from app.schemas.chat import (
     AgentSessionListItem,
     AgentSessionListResponse,
@@ -125,6 +127,11 @@ class ConversationService:
             session = get_agent_session(self.db, session_id, self.user_id, include_deleting=True)
             if session is None:
                 raise NotFoundError("Agent 会话不存在")
+            active = self.db.scalar(select(AgentRun.id).where(
+                AgentRun.session_id == session_id, AgentRun.status.in_(("queued", "running")),
+            ).limit(1))
+            if active is not None:
+                raise ConflictError("会话正在处理消息，请稍后删除")
             if not session.deleting:
                 # 先保存删除状态。外部资源清理中断后，可以再次调用删除接口继续。
                 session.deleting = True
@@ -247,6 +254,7 @@ class ConversationService:
         turn_id: UUID,
         content: str,
         attachment: AttachmentData | None = None,
+        *, commit: bool = True,
     ) -> PreparedTurn:
         if not acquire_agent_session_lock(self.db, session_id, shared=True):
             raise ConflictError("会话正在删除，请稍后重试")
@@ -293,7 +301,8 @@ class ConversationService:
             )
             message_id = user_message.id
             touch_agent_session(self.db, session)
-            self.db.commit()
+            if commit:
+                self.db.commit()
         except IntegrityError:
             self.db.rollback()
             session = get_agent_session(self.db, session_id, self.user_id)
@@ -353,7 +362,7 @@ class ConversationService:
             async for event in events:
                 yield event
 
-    async def _stream_turn(self, graph, prepared: PreparedTurn) -> AsyncIterator[dict]:
+    async def _stream_turn(self, graph, prepared: PreparedTurn, *, save_completed=None, run_id=None) -> AsyncIterator[dict]:
         if prepared.replay_response is not None:
             yield {"type": "agent_started", "message_id": str(prepared.message_id) if prepared.message_id else None}
             assistant = next((item for item in get_turn_messages(self.db, prepared.session_id, prepared.turn_id)
@@ -372,6 +381,9 @@ class ConversationService:
             return load_summary_batch(self.db, self.user_id, prepared.session_id, prepared.message_id)
 
         summary_options = {"summary_loader": summary_loader} if prepared.message_id is not None else {}
+        if save_completed is not None:
+            summary_options.update(message_id=prepared.message_id, run_id=run_id,
+                                   recover_draft=lambda message_id, call: self._recover_draft_tool(prepared.session_id, message_id, call))
         if prepared.attachment is None:
             events = stream_agent(graph, str(prepared.session_id), prepared.message, self.user_id, **summary_options)
         else:
@@ -440,6 +452,13 @@ class ConversationService:
                     assistant_id = assistant_message.id if proposal_id is not None else None
                     if session is not None:
                         touch_agent_session(self.db, session)
+                    if save_completed is not None:
+                        result = {"message_id": str(assistant_message.id)}
+                        if draft_data is not None:
+                            result["draft_task_id"] = str(task.id)
+                        if proposal_id is not None:
+                            result["proposal_id"] = str(proposal_id)
+                        save_completed(self.db, result)
                     self.db.commit()
                 except Exception:
                     self.db.rollback()
@@ -455,6 +474,9 @@ class ConversationService:
                     }
                     return
 
+                if save_completed is not None:
+                    yield event
+                    return
                 if proposal_id is not None:
                     yield self._summary_event(assistant_id, proposal_id)
                 if draft_data is not None:
@@ -470,6 +492,26 @@ class ConversationService:
                             "draft_markdown": draft_data["draft_markdown"],
                         }
                 yield event
+
+    def _recover_draft_tool(self, session_id: UUID, message_id: str, call) -> ToolMessage | None:
+        try:
+            message_id = UUID(message_id)
+            source_id = UUID(call["args"]["source_message_id"])
+        except (TypeError, ValueError, KeyError):
+            return None
+        try:
+            draft = self.db.scalar(select(DocumentImportTask).join(AgentRun, AgentRun.id == DocumentImportTask.origin_run_id).where(
+                AgentRun.session_id == session_id, AgentRun.message_id == message_id,
+                DocumentImportTask.origin_tool_call_id == call["id"],
+                DocumentImportTask.source_message_id == source_id,
+                DocumentImportTask.draft_markdown.is_not(None),
+            ).order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
+            if draft is not None:
+                return ToolMessage(tool_call_id=call["id"], name=call["name"],
+                                   content="文档已生成知识草稿，请以已保存的草稿状态为准。")
+        finally:
+            self.db.rollback()
+        return None
 
     @staticmethod
     def _summary_event(message_id: UUID, proposal_id: UUID) -> dict:
@@ -499,8 +541,19 @@ class ConversationService:
             messages=[self._history_message(item, task_map.get(item.id), proposals.get(item.id)) for item in rows],
         )
 
+    def get_history_message(self, session_id: UUID, message_id: UUID) -> HistoryMessage:
+        self._assert_session(session_id)
+        row = get_agent_message(self.db, session_id, message_id)
+        if row is None:
+            raise NotFoundError("消息不存在")
+        task = self._history_drafts(session_id, [row]).get(message_id)
+        proposal_id = self.db.scalar(select(ConversationSummaryProposal.id).where(
+            ConversationSummaryProposal.summary_message_id == message_id,
+        )) if row.is_summary_turn else None
+        return self._history_message(row, task, proposal_id)
+
     def _history_drafts(self, session_id: UUID, rows: list) -> dict:
-        ids = [row.id for row in rows if row.role == "assistant"]
+        ids = [row.id for row in rows]
         if not ids:
             return {}
         tasks = self.db.execute(select(DocumentImportTask).where(

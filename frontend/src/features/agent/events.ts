@@ -22,6 +22,6 @@ export function applyAgentEvent(message: ChatMessage, event: AgentEvent): void {
     if (event.data.message_id) message.message_id = event.data.message_id
     message.draft = { task_id: event.data.task_id ?? '', markdown: event.data.draft_markdown ?? '', revision: event.data.revision ?? 1, status, error: null, confirmed_revision: null }
   }
-  if (event.type === 'agent_completed') { message.content = event.data.final_response; message.status = 'complete' }
+  if (event.type === 'agent_completed') { message.content = event.data.final_response ?? message.content; message.message_id = event.data.message_id ?? message.message_id; message.status = 'complete' }
   if (event.type === 'agent_error') { message.status = 'failed'; message.error = event.data.message; message.errorCode = event.data.code }
 }

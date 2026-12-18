@@ -14,6 +14,7 @@ from sqlalchemy import (
     TIMESTAMP,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -91,6 +92,8 @@ class DocumentImportTask(Base):
     session_id = Column(UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     source_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="CASCADE"), nullable=False)
     source_attachment_id = Column(UUID(as_uuid=True), nullable=True)
+    origin_run_id = Column(UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True)
+    origin_tool_call_id = Column(Text, nullable=True)
     summary_proposal_id = Column(UUID(as_uuid=True), ForeignKey("conversation_summary_proposals.id", ondelete="CASCADE"), nullable=True, unique=True)
     display_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(32), nullable=False)
@@ -106,7 +109,45 @@ class DocumentImportTask(Base):
         CheckConstraint(
             "(source_attachment_id IS NULL) != (summary_proposal_id IS NULL)", name="ck_document_import_task_source",
         ),
+        UniqueConstraint("origin_run_id", "origin_tool_call_id", name="uq_document_import_origin_call"),
         CheckConstraint("status IN ('parsing', 'awaiting_review', 'importing', 'completed', 'failed', 'cancelled')", name="ck_document_import_task_status"),
         CheckConstraint("(draft_markdown IS NULL AND draft_revision IS NULL) OR (draft_markdown IS NOT NULL AND draft_revision IS NOT NULL AND draft_revision >= 1)", name="ck_document_import_task_draft"),
         CheckConstraint("confirmed_revision IS NULL OR (draft_revision IS NOT NULL AND confirmed_revision >= 1 AND confirmed_revision <= draft_revision)", name="ck_document_import_task_confirmed_revision"),
     )
+
+
+class AgentRun(Base):
+    """一轮后台执行的状态；聊天内容仍由消息表保存。"""
+
+    __tablename__ = "agent_runs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id = Column(UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False)
+    turn_id = Column(UUID(as_uuid=True), nullable=False)
+    message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="CASCADE"), nullable=True)
+    status = Column(String(20), nullable=False, default="queued")
+    is_compaction = Column(Boolean, nullable=False, default=False)
+    retry_pdf = Column(Boolean, nullable=False, default=False)
+    last_seq = Column(Integer, nullable=False, default=0)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed', 'interrupted')", name="ck_agent_run_status"),
+        Index("ix_agent_runs_session_created", "session_id", "created_at", "id"),
+        Index("uq_agent_runs_active_session", "session_id", unique=True,
+              postgresql_where=text("status IN ('queued', 'running')"),
+              sqlite_where=text("status IN ('queued', 'running')")),
+    )
+
+
+class AgentRunEvent(Base):
+    """有序事件日志，只保留恢复订阅所需的信息。"""
+
+    __tablename__ = "agent_run_events"
+
+    run_id = Column(UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="CASCADE"), primary_key=True)
+    seq = Column(Integer, primary_key=True)
+    type = Column(String(32), nullable=False)
+    payload = Column(JSON().with_variant(JSONB, "postgresql"), nullable=False)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

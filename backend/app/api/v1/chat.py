@@ -1,8 +1,8 @@
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from contextlib import aclosing
-from typing import Any
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile, status
@@ -15,20 +15,22 @@ from app.api.v1.auth import get_current_user
 from app.crud.agent import InvalidHistoryCursor
 from app.database import get_db
 from app.exceptions import ConflictError, ImageAttachmentError, NotFoundError, PdfAttachmentError
-from app.exceptions.message import ContextBudgetError
 from app.models.auth import User
 from app.schemas.chat import (
+    AgentRunResponse,
     ChatRequest,
     DraftConfirmRequest,
     DocumentImportTaskResponse,
     DraftUpdateRequest,
     AgentSessionListResponse,
     HistoryResponse,
+    HistoryMessage,
     SessionCreateRequest,
     SessionResponse,
 )
 from app.services.chat_image import chat_image_upload_limit
-from app.services.chat_pdf import PdfProviderError, chat_pdf_upload_limit
+from app.services.chat_pdf import chat_pdf_upload_limit
+from app.services.agent_runs import ACTIVE, EVENT_RETENTION, find_run, run_response
 from app.services.conversation_service import ConversationService
 from app.services.document_parsing.attachment import source_type_for_filename, upload_limit
 from app.workflows.knowledge_import.schemas.common import ImportSourceType
@@ -37,12 +39,6 @@ from app.services.document_import_application_service import DocumentImportAppli
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agent", tags=["agent"])
-_PUBLIC_EVENTS = frozenset({
-    "agent_started", "message_delta", "tool_started", "tool_completed",
-    "draft_ready", "summary_proposal", "agent_completed", "agent_error",
-})
-
-
 def get_conversation_service(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -187,138 +183,91 @@ async def retry_import_task(task_id: UUID, service: DocumentImportApplicationSer
     return await service.retry(task_id)
 
 
-@router.post(
-    "/chat",
-    response_class=StreamingResponse,
-    responses={
-        200: {
-            "description": "SSE 事件流；请求体可以是 JSON，也可以是 multipart/form-data。",
-            "content": {"text/event-stream": {"schema": {"type": "string"}}},
-        },
-        400: {"description": "附件无效"},
-        404: {"description": "Agent 会话不存在"},
-        409: {"description": "turn_id 状态冲突"},
-        503: {"description": "Agent Graph 未初始化"},
-    },
-)
-async def chat(
-    request: Request,
-    service: ConversationService = Depends(get_conversation_service),
-):
+@router.post("/chat", status_code=202, response_model=AgentRunResponse)
+async def chat(request: Request, service: ConversationService = Depends(get_conversation_service)):
     try:
         body, file = await _parse_chat_request(request)
-    except (ValidationError, ValueError, json.JSONDecodeError) as exc:
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content=_error_body("AGENT_CHAT_INVALID_REQUEST", _validation_message(exc)),
-        )
+    except (ValidationError, ValueError) as exc:
+        return JSONResponse(status_code=422, content=_error_body("AGENT_CHAT_INVALID_REQUEST", _validation_message(exc)))
 
-    graph = getattr(request.app.state, "agent_graph", None)
-    if file is None and body.message.strip() == "/compact":
-        if graph is None:
-            return JSONResponse(status_code=503, content=_error_body("AGENT_UNAVAILABLE", "Agent Graph 尚未初始化，请稍后重试"))
-        return _chat_stream(service.stream_compaction(graph, body.session_id), body.session_id)
+    manager = getattr(request.app.state, "agent_runs", None)
+    if manager is None:
+        if file is not None:
+            await file.close()
+        return JSONResponse(status_code=503, content=_error_body("AGENT_UNAVAILABLE", "智能体尚未初始化，请稍后重试"))
 
-    attachment = None
-    pdf_upload = None
+    upload = None
     if file is not None:
         filename = file.filename or ""
+        source_type = source_type_for_filename(filename)
+        if source_type == ImportSourceType.IMAGE:
+            limit = chat_image_upload_limit()
+        elif source_type == ImportSourceType.PDF:
+            limit = chat_pdf_upload_limit()
+        else:
+            limit = upload_limit()
         try:
-            source_type = source_type_for_filename(filename)
-            if source_type == ImportSourceType.IMAGE:
-                limit = chat_image_upload_limit()
-            elif source_type == ImportSourceType.PDF:
-                limit = chat_pdf_upload_limit()
-            else:
-                limit = upload_limit()
-            try:
-                content = await file.read(limit + 1)
-            finally:
-                await file.close()
-            if source_type == ImportSourceType.PDF:
-                pdf_upload = (filename, content)
-            else:
-                attachment = await service.stage_attachment(body.session_id, filename, content)
-        except (ValueError, ImageAttachmentError) as exc:
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content=_error_body("AGENT_ATTACHMENT_INVALID", str(exc)),
-            )
-        except ConflictError as exc:
-            return JSONResponse(status_code=409, content=_error_body("AGENT_SESSION_CONFLICT", exc.message))
-        except NotFoundError:
-            return JSONResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                content=_error_body("AGENT_SESSION_NOT_FOUND", "Agent 会话不存在"),
-            )
-
-    if graph is None:
-        await _discard_attachment(service, attachment)
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=_error_body("AGENT_UNAVAILABLE", "Agent Graph 尚未初始化，请稍后重试"),
-        )
+            upload = (filename, await file.read(limit + 1))
+        finally:
+            await file.close()
 
     try:
-        if pdf_upload is not None:
-            prepared = await service.prepare_pdf_turn(body.session_id, body.turn_id, body.message, *pdf_upload)
-        elif attachment is None:
-            prepared = service.prepare_turn(body.session_id, body.turn_id, body.message)
-        else:
-            prepared = service.prepare_turn(body.session_id, body.turn_id, body.message, attachment)
-        if prepared.replay_response is not None and attachment is not None:
-            await _discard_attachment(service, attachment)
+        return await manager.submit(service, body, upload)
+    except (ValueError, ImageAttachmentError, PdfAttachmentError) as exc:
+        return JSONResponse(status_code=400, content=_error_body("AGENT_ATTACHMENT_INVALID", str(exc)))
     except NotFoundError:
-        await _discard_attachment(service, attachment)
-        return JSONResponse(
-            status_code=status.HTTP_404_NOT_FOUND,
-            content=_error_body("AGENT_SESSION_NOT_FOUND", "Agent 会话不存在"),
-        )
+        return JSONResponse(status_code=404, content=_error_body("AGENT_SESSION_NOT_FOUND", "Agent 会话不存在"))
     except ConflictError as exc:
-        await _discard_attachment(service, attachment)
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=_error_body("AGENT_TURN_CONFLICT", exc.message),
-        )
-    except PdfAttachmentError as exc:
-        return JSONResponse(status_code=400, content=_error_body("AGENT_ATTACHMENT_INVALID", exc.message))
-    except (PdfProviderError, OSError) as exc:
-        logger.warning("聊天附件处理失败：%s", type(exc).__name__)
-        return JSONResponse(status_code=503, content=_error_body("AGENT_PDF_UNAVAILABLE", "PDF 暂时无法处理，请稍后重试"))
-    except SQLAlchemyError:
-        await _discard_attachment(service, attachment)
-        logger.exception("Agent 用户消息保存失败：session_id=%s", body.session_id)
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=_error_body("AGENT_MESSAGE_STORE_UNAVAILABLE", "消息暂时无法保存，请稍后重试"),
-        )
-
-    return _chat_stream(service.stream_turn(graph, prepared), body.session_id)
+        code = "AGENT_TURN_CONFLICT" if type(exc) is ConflictError else exc.code
+        return JSONResponse(status_code=409, content=_error_body(code, exc.message))
+    except (SQLAlchemyError, OSError):
+        logger.exception("接收 Agent 任务失败：会话=%s", body.session_id)
+        return JSONResponse(status_code=503, content=_error_body("AGENT_MESSAGE_STORE_UNAVAILABLE", "消息暂时无法保存，请稍后重试"))
 
 
-def _chat_stream(events: AsyncIterator[dict], session_id: UUID) -> StreamingResponse:
-    async def event_generator() -> AsyncIterator[str]:
-        try:
-            async with aclosing(events) as stream:
-                async for event in stream:
-                    event_type = event.get("type")
-                    if event_type not in _PUBLIC_EVENTS:
-                        logger.warning("跳过未公开的 Agent 事件：%s", event_type)
-                        continue
-                    yield _sse(event_type, _sanitize_event(event_type, event))
-        except Exception:
-            logger.exception("SSE 流处理失败：session_id=%s", session_id)
-            yield _sse("agent_error", {"code": "STREAM_ERROR", "message": "事件流处理失败"})
+@router.get("/sessions/{session_id}/messages/{message_id}", response_model=HistoryMessage)
+def get_history_message(session_id: UUID, message_id: UUID, service: ConversationService = Depends(get_conversation_service)):
+    return service.get_history_message(session_id, message_id)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-store",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+
+@router.get("/sessions/{session_id}/run", response_model=AgentRunResponse | None)
+def get_latest_run(session_id: UUID, service: ConversationService = Depends(get_conversation_service)):
+    service._assert_session(session_id)
+    run = find_run(service.db, service.user_id, session_id=session_id)
+    return run_response(run) if run is not None else None
+
+
+@router.get("/runs/{run_id}/events")
+async def subscribe_run(
+    run_id: UUID, request: Request, after_seq: int = Query(0, ge=0),
+    service: ConversationService = Depends(get_conversation_service),
+):
+    manager = getattr(request.app.state, "agent_runs", None)
+    if manager is None:
+        return JSONResponse(status_code=503, content=_error_body("AGENT_UNAVAILABLE", "智能体尚未初始化，请稍后重试"))
+    run = find_run(service.db, service.user_id, run_id=run_id)
+    if run is None:
+        raise NotFoundError("执行任务不存在")
+    finished_at = run.finished_at
+    if finished_at is not None and (finished_at if finished_at.tzinfo else finished_at.replace(tzinfo=timezone.utc)) < datetime.now(timezone.utc) - EVENT_RETENTION:
+        return JSONResponse(status_code=410, content=_error_body("AGENT_EVENTS_EXPIRED", "执行事件已过期，可在聊天历史中查看已保存的结果"))
+    finished = run.status not in ACTIVE
+    if after_seq > run.last_seq:
+        return JSONResponse(status_code=409, content=_error_body("AGENT_EVENT_CURSOR_INVALID", "事件游标无效"))
+    service.db.rollback()
+
+    async def events() -> AsyncIterator[str]:
+        async with aclosing(manager.subscribe(run_id, after_seq, finished=finished)) as stream:
+            async for event in stream:
+                if event is None:
+                    yield ": 心跳\n\n"
+                else:
+                    data = json.dumps(event.payload, ensure_ascii=False)
+                    yield f"id: {event.seq}\nevent: {event.type}\ndata: {data}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no",
+    })
 
 
 async def _parse_chat_request(request: Request) -> tuple[ChatRequest, UploadFile | None]:
@@ -330,6 +279,7 @@ async def _parse_chat_request(request: Request) -> tuple[ChatRequest, UploadFile
             "session_id": form.get("session_id"),
             "turn_id": form.get("turn_id"),
             "message": form.get("message", ""),
+            "retry_run_id": form.get("retry_run_id"),
         })
         file = form.get("file")
         if file is not None and not hasattr(file, "read"):
@@ -343,12 +293,6 @@ async def _parse_chat_request(request: Request) -> tuple[ChatRequest, UploadFile
     return body, None
 
 
-async def _discard_attachment(service: ConversationService, attachment) -> None:
-    """兼容无附件测试替身，只有真实附件才调用存储清理。"""
-    if attachment is not None and hasattr(service, "discard_attachment"):
-        await service.discard_attachment(attachment)
-
-
 def _validation_message(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         first = exc.errors()[0] if exc.errors() else None
@@ -358,44 +302,5 @@ def _validation_message(exc: Exception) -> str:
     return str(exc) or "请求参数无效"
 
 
-def _sse(event: str, data: Mapping[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(dict(data), ensure_ascii=False)}\n\n"
-
-
-def _error_body(code: str, message: str) -> dict[str, Any]:
+def _error_body(code: str, message: str) -> dict[str, str | bool]:
     return {"success": False, "error_code": code, "message": message}
-
-
-def _sanitize_event(event: str, data: Mapping[str, Any]) -> dict[str, Any]:
-    """只转发前端所需字段，避免泄露工具参数和本地存储路径。"""
-    if event == "agent_started" and data.get("message_id"):
-        return {"message_id": str(data["message_id"])}
-    if event == "message_delta":
-        return {"content": str(data.get("content", ""))}
-    if event == "summary_proposal":
-        return {key: str(data[key]) for key in ("proposal_id", "message_id")}
-    if event == "draft_ready":
-        return {
-            key: data[key]
-            for key in ("task_id", "message_id", "revision", "status", "draft_markdown")
-            if key in data
-        }
-    if event == "agent_completed":
-        return {"final_response": str(data.get("final_response", ""))}
-    if event == "agent_error":
-        code = str(data.get("code", "AGENT_ERROR"))
-        message = {
-            "MESSAGE_PERSISTENCE_ERROR": "回答保存失败，请稍后重试",
-            ImageAttachmentError.code: str(data.get("message", "图片原件已不可用")),
-            PdfAttachmentError.code: str(data.get("message", "PDF 暂时无法读取")),
-            ContextBudgetError.code: ContextBudgetError().message,
-            "AGENT_CONTEXT_COMPACTION_FAILED": "上下文压缩失败，请稍后重试",
-            "AGENT_SESSION_BUSY": "会话正在处理消息，请稍后重试",
-            "AGENT_SESSION_CONFLICT": "会话已删除或正在删除",
-        }.get(code, "Agent 执行失败，请稍后重试")
-        return {"code": code, "message": message}
-    if event == "tool_started":
-        return {key: data[key] for key in ("tool", "call_id") if key in data}
-    if event == "tool_completed":
-        return {key: data[key] for key in ("tool", "call_id", "ok") if key in data}
-    return {}

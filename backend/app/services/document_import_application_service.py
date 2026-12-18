@@ -91,14 +91,14 @@ class DocumentImportApplicationService:
         has_more = len(items) > 20
         return {"items": items[:20], "has_more": has_more, "next_page": page + 1 if has_more else None}
 
-    async def start(self, source_message_id: UUID) -> dict:
+    async def start(self, source_message_id: UUID, *, run_id: UUID | None = None, tool_call_id: str | None = None) -> dict:
         # 任务初始化提交后，保护锁仍覆盖整个子图执行。
         with SessionLocal() as guard:
             try:
                 self._guard_session(guard)
             except NotFoundError:
                 return self._unavailable_source(source_message_id, "附件消息不存在或附件不可用")
-            return await self._start(source_message_id)
+            return await self._start(source_message_id, run_id, tool_call_id)
 
     def _guard_session(self, db) -> None:
         if not acquire_agent_session_lock(db, self.session_id, shared=True):
@@ -106,7 +106,7 @@ class DocumentImportApplicationService:
         if get_agent_session(db, self.session_id, self.user_id) is None:
             raise NotFoundError("Agent 会话不存在")
 
-    async def _start(self, source_message_id: UUID) -> dict:
+    async def _start(self, source_message_id: UUID, run_id: UUID | None, tool_call_id: str | None) -> dict:
         task_id = uuid4()
         try:
             with SessionLocal() as db:
@@ -129,6 +129,15 @@ class DocumentImportApplicationService:
                 attachment = attachments[0]
                 attachment_id = UUID(attachment["attachment_id"])
                 kind = attachment_source_type(attachment)
+                if run_id is not None and tool_call_id is not None:
+                    original = db.scalar(select(DocumentImportTask).where(
+                        DocumentImportTask.origin_run_id == run_id,
+                        DocumentImportTask.origin_tool_call_id == tool_call_id,
+                    ))
+                    if original is not None:
+                        if original.source_message_id != source_message_id:
+                            raise ConflictError("该工具调用已关联其他附件")
+                        return self._start_result(self._task_response(original))
                 # 同一来源只允许一个进行中的任务，已结束任务保留原件供聊天。
                 latest_task = db.scalars(
                     select(DocumentImportTask)
@@ -161,6 +170,8 @@ class DocumentImportApplicationService:
                     session_id=self.session_id,
                     source_message_id=source_message_id,
                     source_attachment_id=attachment_id,
+                    origin_run_id=run_id,
+                    origin_tool_call_id=tool_call_id,
                     status=ImportSourceStatus.PARSING.value,
                 )
                 db.add(task)

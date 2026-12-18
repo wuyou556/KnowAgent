@@ -102,7 +102,7 @@ def test_runtime_error_is_not_misreported_as_startup_failure(monkeypatch):
     asyncio.run(run())
 
 
-def test_lifespan_shares_graph_and_removes_state_on_shutdown(monkeypatch):
+def test_lifespan_shares_graph_and_removes_state_on_shutdown(monkeypatch, agent_run_runtime):
     from langgraph.checkpoint.memory import InMemorySaver
 
     saver = InMemorySaver()

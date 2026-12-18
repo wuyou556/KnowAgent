@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from app.services.agent_runs import AgentRunManager
+from sqlalchemy.orm import sessionmaker
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -22,7 +24,7 @@ from app.config.base import get_storage_settings
 from app.crud.agent import create_agent_message
 from app.database import Base
 from app.exceptions import NotFoundError
-from app.models.agent import AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
+from app.models.agent import AgentRun, AgentRunEvent, AgentMessage, AgentSession, ConversationSummaryProposal, DocumentImportTask
 from app.models.auth import User
 from app.services.context_results import ContextResultStore
 from app.services.conversation_service import ConversationService
@@ -81,7 +83,7 @@ async def test_manual_command_keeps_three_turns_and_visible_history(environment,
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine, tables=[
-        User.__table__, AgentSession.__table__, AgentMessage.__table__,
+        User.__table__, AgentSession.__table__, AgentMessage.__table__, AgentRun.__table__, AgentRunEvent.__table__,
         ConversationSummaryProposal.__table__, DocumentImportTask.__table__,
     ])
     try:
@@ -97,14 +99,15 @@ async def test_manual_command_keeps_three_turns_and_visible_history(environment,
             service = ConversationService(db, context.user_id)
             app = FastAPI()
             app.include_router(router)
-            app.state.agent_graph = graph
+            app.state.agent_runs = AgentRunManager(graph, sessionmaker(bind=engine))
             app.dependency_overrides[get_conversation_service] = lambda: service
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 response = await client.post("/agent/chat", json={
                     "session_id": str(context.session_id), "turn_id": str(uuid4()), "message": " /compact  ",
                 })
-                assert response.status_code == 200
-                assert "上下文已压缩" in response.text
+                assert response.status_code == 202, response.text
+                stream = await client.get(f"/agent/runs/{response.json()['run_id']}/events")
+                assert "上下文已压缩" in stream.text
                 visible = await client.get(f"/agent/sessions/{context.session_id}/messages")
                 assert [m["content"] for m in visible.json()["messages"]] == [
                     message.text for message in history if isinstance(message, HumanMessage) or (

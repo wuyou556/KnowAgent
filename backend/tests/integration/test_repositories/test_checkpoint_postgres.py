@@ -158,7 +158,7 @@ def test_unavailable_database_fails_startup_clearly():
     _run(run())
 
 
-def test_application_lifespan_reopens_persistent_graph(monkeypatch):
+def test_application_lifespan_reopens_persistent_graph(monkeypatch, agent_run_runtime):
     async def run():
         async with _isolated_database() as settings:
             monkeypatch.setattr(main, "get_checkpoint_settings", lambda: settings)

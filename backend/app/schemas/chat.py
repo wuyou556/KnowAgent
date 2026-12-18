@@ -39,6 +39,7 @@ class ChatRequest(BaseModel):
     session_id: UUID
     turn_id: UUID
     message: str = Field(default="", max_length=8000)
+    retry_run_id: UUID | None = None
 
 
 class MessageAttachment(BaseModel):
@@ -121,3 +122,12 @@ class DraftConfirmRequest(BaseModel):
     """确认当前版本的消息草稿并写入知识库。"""
 
     revision: int = Field(ge=1)
+
+
+class AgentRunResponse(BaseModel):
+    run_id: UUID
+    turn_id: UUID
+    message_id: UUID | None
+    is_compaction: bool
+    status: Literal["queued", "running", "succeeded", "failed", "interrupted"]
+    last_seq: int

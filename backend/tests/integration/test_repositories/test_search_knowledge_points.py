@@ -161,7 +161,7 @@ def test_postgres_search_uses_literal_matching_and_limit():
             transaction.rollback()
 
 
-def test_app_lifespan_registers_search_tool(monkeypatch):
+def test_app_lifespan_registers_search_tool(monkeypatch, agent_run_runtime):
     from contextlib import asynccontextmanager
     from fastapi import FastAPI
     from langgraph.checkpoint.memory import InMemorySaver

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from typing import Literal
 from pathlib import Path
 
@@ -207,7 +208,10 @@ def build_graph(
             display = spec.display_name if spec and spec.display_name else tc["name"]
 
             writer({"type": "tool_started", "tool": display, "call_id": tc["id"]})
-            result = await executor.execute(tc["name"], tc["args"], runtime.context)
+            context = runtime.context
+            if context is not None and context.run_id is not None:
+                context = replace(context, tool_call_id=tc["id"])
+            result = await executor.execute(tc["name"], tc["args"], context)
             writer({"type": "tool_completed", "tool": display, "call_id": tc["id"], "ok": result.ok})
 
             error_code = result.error_code if result.error_code in (ImageAttachmentError.code, PdfAttachmentError.code) else None

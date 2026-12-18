@@ -3,7 +3,7 @@ from contextlib import aclosing
 from typing import AsyncIterator
 from uuid import UUID
 
-from langchain_core.messages import HumanMessage, RemoveMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 
 from app.agent.context import AgentContext
 from app.agent.graph import MAIN_AGENT_TAG
@@ -14,11 +14,83 @@ from app.services.chat_pdf import pdf_content_parts
 logger = logging.getLogger(__name__)
 
 
+def incomplete_tool_message_ids(messages) -> list[str]:
+    """保留完整工具组，清除无法重放的残缺调用和孤立结果。"""
+    remove = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        index += 1
+        if isinstance(message, ToolMessage):
+            remove.append(message.id)
+        elif isinstance(message, AIMessage) and message.tool_calls:
+            results = []
+            while index < len(messages) and isinstance(messages[index], ToolMessage):
+                results.append(messages[index])
+                index += 1
+            expected = [call["id"] for call in message.tool_calls]
+            actual = [result.tool_call_id for result in results]
+            if len(actual) != len(expected) or len(set(actual)) != len(actual) or set(actual) != set(expected):
+                remove.extend([message.id, *(result.id for result in results)])
+    return remove
+
+
+async def repair_tool_history(graph, config, recover_draft=None) -> None:
+    if getattr(graph, "checkpointer", None) is None:
+        return
+    snapshot = await graph.aget_state(config)
+    messages = list(snapshot.values.get("messages", []))
+    ids = set(incomplete_tool_message_ids(messages))
+    if not ids:
+        return
+    changes = []
+    if recover_draft is not None:
+        # 只补可信的已提交结果。多工具调用必须能补齐整组才保留。
+        for index, message in enumerate(messages):
+            if not isinstance(message, AIMessage) or message.id not in ids:
+                continue
+            existing = []
+            for result in messages[index + 1:]:
+                if not isinstance(result, ToolMessage):
+                    break
+                existing.append(result)
+            expected = {call["id"] for call in message.tool_calls}
+            actual = {result.tool_call_id for result in existing}
+            if len(actual) != len(existing) or not actual <= expected or len(expected) != len(message.tool_calls):
+                continue
+            human = next((item for item in reversed(messages[:index]) if isinstance(item, HumanMessage)), None)
+            recovered = []
+            for call in message.tool_calls:
+                if call["id"] in actual:
+                    continue
+                result = recover_draft(human.id, call) if human and call["name"] == "prepare_knowledge_draft" else None
+                if result is None:
+                    break
+                recovered.append(result)
+            else:
+                # add_messages 通常在末尾追加结果，因此在这里按原组位置重建消息序列。
+                if recovered:
+                    ids.difference_update([message.id, *(result.id for result in existing)])
+                    changes.append((index + len(existing), recovered))
+    if changes:
+        from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
+        for index, recovered in reversed(changes):
+            messages[index + 1:index + 1] = recovered
+        updates = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *(message for message in messages if message.id not in ids)]
+    else:
+        updates = [RemoveMessage(id=id_) for id_ in ids]
+    # 从终点写入修复，避免恢复旧工具节点并重复提交业务操作。
+    await graph.aupdate_state(config, {"messages": updates}, as_node="post_process")
+
+
 async def compact_agent_context(graph, user_id: UUID, session_id: UUID) -> dict:
     """执行手动压缩，不向图输入聊天消息。"""
+    config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
+    await repair_tool_history(graph, config)
     state = await graph.ainvoke(
         {"session_id": str(session_id)},
-        config={"configurable": {"thread_id": f"{user_id}:{session_id}"}},
+        config=config,
         context=AgentContext(user_id=user_id, session_id=session_id, compact_requested=True),
         durability="sync" if getattr(graph, "checkpointer", None) else None,
     )
@@ -42,6 +114,9 @@ async def stream_agent(
     retry_pdf: bool = False,
     *,
     summary_loader=None,
+    message_id: UUID | None = None,
+    run_id: UUID | None = None,
+    recover_draft=None,
 ) -> AsyncIterator[dict]:
     """执行一轮 Agent，把 LangGraph 流事件转换成前端可消费的统一事件。"""
     yield {"type": "agent_started"}
@@ -50,6 +125,8 @@ async def stream_agent(
     content = image_content_parts(user_input, attachment.attachment_id) if image_url else user_input
     pdf_id = getattr(attachment, "model_pdf_id", None)
     user_message = {"role": "user", "content": content}
+    if message_id is not None:
+        user_message["id"] = str(message_id)
     if pdf_id:
         user_message["content"] = pdf_content_parts(user_input, attachment.attachment_id)
         user_message["id"] = str(attachment.message_id)
@@ -77,10 +154,12 @@ async def stream_agent(
         attachment_image_url=image_url,
         attachment_pdf_id=pdf_id,
         load_summary_batch=summary_loader,
+        run_id=run_id,
     )
 
     terminal_event = None
     try:
+        await repair_tool_history(graph, config, recover_draft)
         if retry_pdf:
             checkpoint = await graph.aget_state(config)
             messages = checkpoint.values.get("messages", [])

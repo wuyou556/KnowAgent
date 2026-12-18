@@ -72,7 +72,7 @@ async def prepare_knowledge_draft(args: PrepareKnowledgeDraftArgs, context: Agen
         raise RuntimeError("未配置文档导入工作流")
     result = await DocumentImportApplicationService(
         context.document_import_graph, context.user_id, context.session_id,
-    ).start(args.source_message_id)
+    ).start(args.source_message_id, **({"run_id": context.run_id, "tool_call_id": context.tool_call_id} if context.run_id else {}))
     if result["status"] != "awaiting_review" or result["draft"] is None:
         raise ConflictError(result["error"] or "当前无法生成草稿")
     return {
