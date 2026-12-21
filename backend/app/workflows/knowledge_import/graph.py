@@ -4,6 +4,8 @@ import hashlib
 import json
 import logging
 from asyncio import CancelledError, wait_for
+from time import monotonic
+from uuid import UUID
 
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_core.exceptions import OutputParserException
@@ -15,6 +17,7 @@ from sqlalchemy import select
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
 from app.config.base import get_storage_settings
+from app.config.document_import import get_document_import_settings
 from app.crud.conversation_summary import get_summary_proposal, read_proposal_messages
 from app.database import SessionLocal
 from app.exceptions import ConflictError
@@ -23,8 +26,10 @@ from app.models.knowledge import Category
 from app.services.document_parsing.attachment import DocumentLimitError, attachment_source_type, upload_limit
 from app.services.document_parsing.markdown_text import remove_image_references
 from app.services.embedding_service import EmbeddingsService
-from app.services.knowledge_import_service import KnowledgeImportService, parse_draft_markdown
+from app.schemas.import_review import ImportItemEdit
+from app.services.knowledge_import_service import KnowledgeImportService, apply_review_edits, parse_draft_markdown
 from app.services.knowledge_service import LocalFileStorage
+from app.workflows.knowledge_import.compare_points import REVIEW_ITEMS, compare_review_items, load_review_items
 from app.workflows.knowledge_import.organize_markdown import PLAN_PROMPT, MarkdownSource
 from app.workflows.knowledge_import.schemas.common import ImportSourceStatus, ImportSourceType, KnowledgeImportInput
 from app.workflows.knowledge_import.schemas.markdown import MarkdownOrganizationPlan
@@ -68,6 +73,7 @@ def build_knowledge_import_graph(
                 "content_hash": attachment["content_hash"],
             },
             "status": ImportSourceStatus.LOADING.value,
+            "comparison_deadline": monotonic() + get_document_import_settings().DOCUMENT_IMPORT_TOOL_TIMEOUT_SECONDS - 5,
             "error": None,
         }
 
@@ -108,6 +114,7 @@ def build_knowledge_import_graph(
     async def organize_markdown(state: KnowledgeImportState):
         markdown = state["markdown_content"]
         source = MarkdownSource(markdown)
+        comparison_categories = None
         if llm is None and model_factory is None:
             # 未配置模型时，保留已经符合草稿结构的附件。
             try:
@@ -128,14 +135,37 @@ def build_knowledge_import_graph(
                 model = llm if llm is not None else model_factory()
                 organizer = model.with_structured_output(MarkdownOrganizationPlan, method="json_mode")
                 messages = [SystemMessage(PLAN_PROMPT), HumanMessage(json.dumps(source.model_payload(categories), ensure_ascii=False))]
-                output = await wait_for(organizer.ainvoke(messages), timeout=60)
+                deadline = state.get("comparison_deadline")
+                budget = min(60, deadline - monotonic()) if deadline is not None else 60
+                output = await wait_for(organizer.ainvoke(messages), timeout=budget)
                 plan = MarkdownOrganizationPlan.model_validate(output)
                 organized = source.render(plan, categories)
+                comparison_categories = {title.strip().lower(): str(id_) for id_, title in categories.items()}
             except (APIError, OutputParserException, TimeoutError, ValueError, ConflictError) as exc:
                 # 方案和模型错误可能包含原文或分类名称，日志仅记录错误类型。
                 logger.warning("笔记整理方案不可用，生成待定草稿：task_id=%s error=%s", request.task_id, type(exc).__name__)
                 organized = source.fallback()
-        return {"parsed_content": {"markdown": organized}, "markdown_content": None}
+        return {"parsed_content": {"markdown": organized}, "markdown_content": None,
+                "comparison_categories": comparison_categories, "review_items": None}
+
+    async def find_related_points(state: KnowledgeImportState):
+        request = KnowledgeImportInput.model_validate(state["input"])
+        categories = {title: UUID(id_) for title, id_ in (state.get("comparison_categories") or {}).items()}
+        with SessionLocal() as db:
+            items = load_review_items(db, request.user_id, state["parsed_content"]["markdown"], categories)
+        return {"review_items": REVIEW_ITEMS.dump_python(items, mode="json") if items else None, "comparison_categories": None}
+
+    async def classify_point_relationships(state: KnowledgeImportState):
+        items = REVIEW_ITEMS.validate_python(state["review_items"])
+        try:
+            budget = min(25, state.get("comparison_deadline", 0) - monotonic())
+            await compare_review_items(items, (lambda: llm) if llm is not None else model_factory, timeout=budget)
+        except (APIError, OutputParserException, TimeoutError, ValueError) as exc:
+            logger.warning("知识点对照未完成：任务=%s，异常类型=%s", _task_id(state), type(exc).__name__)
+        for item in items:
+            if item.action == "review" and not item.reason:
+                item.reason = "未能可靠判断与已有知识点的关系，请选择处理方式。"
+        return {"review_items": REVIEW_ITEMS.dump_python(items, mode="json")}
 
     async def organize_conversation(state: KnowledgeImportState):
         request = KnowledgeImportInput.model_validate(state["input"])
@@ -184,6 +214,7 @@ def build_knowledge_import_graph(
                 raise ValueError("导入任务不存在")
             if task.status == ImportSourceStatus.PARSING.value:
                 task.draft_markdown = state["draft"]["markdown"]
+                task.review_items = state.get("review_items")
                 task.draft_revision = 1
                 task.status = ImportSourceStatus.AWAITING_REVIEW.value
                 task.error_code = None
@@ -191,7 +222,7 @@ def build_knowledge_import_graph(
                 db.commit()
             elif task.status != ImportSourceStatus.AWAITING_REVIEW.value:
                 raise ValueError("导入任务状态不允许保存草稿")
-            return _draft_state(task)
+            return _draft_state(task) | {"review_items": None}
 
     async def review(state: KnowledgeImportState):
         request = KnowledgeImportInput.model_validate(state["input"])
@@ -220,10 +251,15 @@ def build_knowledge_import_graph(
                 raise ConflictError("当前任务状态不允许编辑")
             if feedback.get("revision") != task.draft_revision:
                 raise ConflictError("草稿版本已变化，请刷新后再编辑")
-            markdown = feedback.get("markdown")
-            if not isinstance(markdown, str) or not markdown.strip():
-                raise ConflictError("草稿内容不能为空")
-            task.draft_markdown = markdown
+            if task.review_items is not None:
+                items = REVIEW_ITEMS.validate_python(task.review_items)
+                edits = [ImportItemEdit.model_validate(item) for item in feedback.get("items", [])]
+                task.review_items = REVIEW_ITEMS.dump_python(apply_review_edits(items, edits), mode="json")
+            else:
+                markdown = feedback.get("markdown")
+                if not isinstance(markdown, str) or not markdown.strip():
+                    raise ConflictError("草稿内容不能为空")
+                task.draft_markdown = markdown
             task.draft_revision = (task.draft_revision or 0) + 1
             task.status = ImportSourceStatus.AWAITING_REVIEW.value
             task.error_code = None
@@ -248,7 +284,8 @@ def build_knowledge_import_graph(
             importer = None
             try:
                 importer = KnowledgeImportService(db, request.user_id)
-                chunk_rows = importer.import_markdown(task.draft_markdown)
+                chunk_rows = (importer.import_review(REVIEW_ITEMS.validate_python(task.review_items))
+                              if task.review_items is not None else importer.import_markdown(task.draft_markdown))
                 if chunk_rows:
                     await EmbeddingsService().embed_chunks(chunk_rows)
                 # 知识数据、向量和任务完成状态在同一事务中提交。
@@ -328,6 +365,8 @@ def build_knowledge_import_graph(
     for name, node in (("validate_source", validate_source), ("load_markdown", load_markdown), ("parse_markdown", parse_markdown), ("organize_markdown", organize_markdown), ("build_draft", build_draft), ("save_draft", save_draft), ("review", review), ("apply_edit", apply_edit), ("import_knowledge", import_knowledge), ("mark_cancelled", mark_cancelled), ("mark_failed", mark_failed), ("retry_parsing", retry_parsing)):
         builder.add_node(name, node)
     builder.add_node("organize_conversation", organize_conversation)
+    builder.add_node("find_related_points", find_related_points)
+    builder.add_node("classify_point_relationships", classify_point_relationships)
 
     def route_source(state):
         if state.get("resume_existing"):
@@ -345,7 +384,13 @@ def build_knowledge_import_graph(
     builder.add_conditional_edges("validate_source", lambda state: "end" if state.get("status") == ImportSourceStatus.FAILED.value and KnowledgeImportInput.model_validate(state["input"]).task_id is None else ("mark_failed" if state.get("status") == ImportSourceStatus.FAILED.value else "markdown"), {"markdown": "load_markdown", "mark_failed": "mark_failed", "end": END})
     builder.add_conditional_edges("load_markdown", lambda state: route_failure(state) if state.get("status") == ImportSourceStatus.FAILED.value else "continue", {"continue": "parse_markdown", "mark_failed": "mark_failed", "end": END})
     builder.add_conditional_edges("parse_markdown", lambda state: route_failure(state) if state.get("status") == ImportSourceStatus.FAILED.value else "continue", {"continue": "organize_markdown", "mark_failed": "mark_failed", "end": END})
-    builder.add_edge("organize_markdown", "build_draft")
+    builder.add_conditional_edges("organize_markdown", lambda state: bool(state.get("comparison_categories")), {
+        True: "find_related_points", False: "build_draft",
+    })
+    builder.add_conditional_edges("find_related_points", lambda state: bool(state.get("review_items")), {
+        True: "classify_point_relationships", False: "build_draft",
+    })
+    builder.add_edge("classify_point_relationships", "build_draft")
     builder.add_conditional_edges("organize_conversation", lambda state: (
         "mark_failed" if state.get("status") == ImportSourceStatus.FAILED.value else "build_draft"
     ), {"mark_failed": "mark_failed", "build_draft": "build_draft"})
@@ -374,7 +419,7 @@ def _get_task(db, request, *, for_update=False):
         AgentSession.user_id == request.user_id,
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(of=DocumentImportTask)
     return db.execute(stmt).scalar_one_or_none()
 
 

@@ -14,7 +14,9 @@ from app.database import SessionLocal
 from app.exceptions import ConflictError, KnowAgentError, NotFoundError
 from app.models.agent import AgentMessage, AgentSession, DocumentImportTask
 from app.schemas.chat import DocumentImportTaskResponse, MessageDraft
+from app.schemas.import_review import ImportItemEdit
 from app.services.document_parsing.attachment import attachment_source_type, upload_limit
+from app.services.knowledge_service import KnowledgeService
 from app.workflows.knowledge_import.schemas.common import (
     ImportFeedback,
     ImportSourceStatus,
@@ -252,10 +254,31 @@ class DocumentImportApplicationService:
         with SessionLocal() as db:
             return self._task_response(self._load_task(db, task_id))
 
-    async def edit(self, task_id: UUID, revision: int, markdown: str) -> DocumentImportTaskResponse:
-        if not markdown.strip():
+    async def read_source(self, task_id: UUID) -> tuple[str, ImportSourceType, bytes]:
+        with SessionLocal() as db:
+            task = self._load_task(db, task_id)
+            attachment = self._task_attachment(db, task)
+            if attachment is None or attachment.get("purged"):
+                raise NotFoundError("笔记原件不可用")
+            kind = attachment_source_type(attachment)
+            size = attachment.get("size")
+            if kind is None or not isinstance(size, int) or not 0 < size <= upload_limit():
+                raise NotFoundError("笔记原件不可用")
+            knowledge = KnowledgeService(db, self.user_id)
+        try:
+            content = await knowledge.storage.read(attachment["object_key"], max_bytes=size + 1)
+        except FileNotFoundError as exc:
+            raise NotFoundError("笔记原件不可用") from exc
+        if len(content) != size or knowledge._calculate_hash(content) != attachment.get("content_hash"):
+            raise OSError("笔记原件与上传记录不一致")
+        return attachment["filename"], kind, content
+
+    async def edit(
+        self, task_id: UUID, revision: int, markdown: str | None = None, *, items: list[ImportItemEdit] | None = None,
+    ) -> DocumentImportTaskResponse:
+        if markdown is not None and not markdown.strip():
             raise ConflictError("草稿内容不能为空")
-        return await self._resume(task_id, ImportFeedback(action="edit", revision=revision, markdown=markdown))
+        return await self._resume(task_id, ImportFeedback(action="edit", revision=revision, markdown=markdown, items=items))
 
     async def confirm(self, task_id: UUID, revision: int) -> DocumentImportTaskResponse:
         response = await self._resume(task_id, ImportFeedback(action="confirm", revision=revision))
@@ -315,6 +338,9 @@ class DocumentImportApplicationService:
                     raise ConflictError(f"草稿版本已变化，请刷新后再{action_label}")
             elif task.status not in _REVIEW_STATUSES:
                 raise ConflictError("当前任务状态不允许取消")
+
+            if feedback.action == "edit" and (task.review_items is None) != (feedback.items is None):
+                raise ConflictError("草稿编辑方式已变化，请刷新后再编辑")
 
             config = self._workflow_config(task_id)
             try:
@@ -406,6 +432,7 @@ class DocumentImportApplicationService:
                 status=task.status,
                 error=task.error_message,
                 confirmed_revision=task.confirmed_revision,
+                review_items=task.review_items,
             )
         return DocumentImportTaskResponse(
             task_id=task.id,

@@ -49,6 +49,11 @@ def test_agent_run_migration_roundtrip_and_active_session_constraint():
             assert db.get(AgentRunEvent, (run_id, 1)).payload['final_response'] == '已完成'
             db.add(AgentRun(session_id=session_id, turn_id=uuid4()))
             db.commit()
+        command.upgrade(config, 'import_review_items_20261218')
+        review_column = next(c for c in inspect(engine).get_columns('document_import_tasks', schema=schema) if c['name'] == 'review_items')
+        assert review_column['nullable']
+        command.downgrade(config, 'agent_runs_20261218')
+        assert 'review_items' not in {c['name'] for c in inspect(engine).get_columns('document_import_tasks', schema=schema)}
         command.downgrade(config, 'conversation_summary_20261216')
         inspector = inspect(engine)
         assert not inspector.has_table('agent_runs', schema=schema)

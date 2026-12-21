@@ -120,3 +120,42 @@ it('较早轮次的回复失败时，仍可从历史编辑已保存的草稿', a
   expect(fetch.mock.calls[2]?.[0]).toContain('/import-tasks/draft-1')
   expect(JSON.parse(fetch.mock.calls[2]?.[1].body)).toEqual({ revision: 1, markdown: '# 分类\n\n## 修改后的标题' })
 })
+
+it('分区草稿须处理待确认项并保存后才能确认入库', async () => {
+  vi.stubGlobal('localStorage', { getItem: vi.fn(() => 'session-1'), setItem: vi.fn() })
+  const candidate = { id: 'old-1', title: '任务重试', content: '旧正文。', version: 'v1' }
+  const item = { id: 1, category: 'Celery', title: '任务重试配置', content: '新增重试次数。', action: 'merge',
+    target_id: candidate.id, source_category: 'Celery', source_title: '任务重试配置', source_content: '新增重试次数。', candidates: [candidate], reason: null }
+  const pending = { ...item, id: 2, action: 'review', target_id: null, title: '超时配置', source_title: '超时配置', reason: '版本差异' }
+  const draft = { task_id: 'draft-1', revision: 1, status: 'awaiting_review', markdown: '# Celery\n\n## 任务重试配置', error: null, confirmed_revision: null,
+    review_items: [item, pending] }
+  const request = { message_id: 'reply-1', turn_id: 'turn-1', role: 'assistant', content: '草稿已准备', created_at: '', attachment: null, draft }
+  const savedDraft = { ...draft, revision: 2, review_items: [item, { ...pending, action: 'skip', reason: null }] }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(null))
+    .mockResolvedValueOnce(Response.json({ session_id: 'session-1', title: null, created_at: '', updated_at: '', has_more: false, next_cursor: null, messages: [request] }))
+    .mockResolvedValueOnce(Response.json({ draft: savedDraft }))
+    .mockResolvedValueOnce(Response.json({ draft: { ...savedDraft, status: 'completed', confirmed_revision: 2 } }))
+  vi.stubGlobal('fetch', fetch)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/agent', component: AgentView }] })
+  await router.push('/agent')
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  app = createApp(AgentView).use(router)
+  app.mount(root)
+  const button = (text: string) => [...root.querySelectorAll('button')].find(item => item.textContent === text)!
+  await vi.waitFor(() => expect(root.textContent).toContain('合并 1 项'))
+  expect(root.textContent).toContain('旧正文。\n\n新增重试次数。')
+  expect(button('确认入库').disabled).toBe(true)
+  const select = [...root.querySelectorAll<HTMLSelectElement>('select')].find(item => item.value === 'review')!
+  select.value = 'skip'
+  select.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(button('确认入库').disabled).toBe(true)
+  button('保存草稿').click()
+  await vi.waitFor(() => expect(button('确认入库').disabled).toBe(false))
+  expect(JSON.parse(fetch.mock.calls[2]?.[1].body)).toMatchObject({ revision: 1, items: [{ id: 1, action: 'merge' }, { id: 2, action: 'skip' }] })
+  button('确认入库').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('版本 2 · 已入库'))
+  expect(JSON.parse(fetch.mock.calls[3]?.[1].body)).toEqual({ revision: 2 })
+})

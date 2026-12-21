@@ -136,7 +136,7 @@ def test_lifespan_shares_graph_and_removes_state_on_shutdown(monkeypatch, agent_
     assert lifecycle == ["open", "closed"]
 
 
-def test_graph_initialization_failure_closes_checkpointer(monkeypatch):
+def test_graph_initialization_failure_closes_checkpointer(monkeypatch, agent_run_runtime):
     closed = []
 
     @asynccontextmanager

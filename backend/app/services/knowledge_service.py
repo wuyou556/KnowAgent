@@ -196,15 +196,7 @@ class KnowledgeService:
             for point in category.knowledge_points:
                 point_id = uuid4()
                 content = point.content
-                content_bytes = content.encode("utf-8")
-                content_hash = hashlib.sha256(content_bytes).hexdigest()
-                object_key = self.storage.generate_knowledge_point_object_key(
-                    point_id,
-                    content_hash,
-                )
-                object_key = f"users/{self.user_id}/{object_key}"
-                created_object_keys.append(object_key)
-                self.storage.save_sync(object_key, content_bytes)
+                object_key = self._save_point_content(point_id, content, created_object_keys)
 
                 knowledge_point = create_knowledge_point(
                     db=self.db,
@@ -220,6 +212,14 @@ class KnowledgeService:
                 chunks = rebuild_knowledge_point_chunks(self.db, point_id)
                 rows.extend((chunk, knowledge_point) for chunk in chunks)
         return rows
+
+    def _save_point_content(self, point_id: UUID, content: str, created_object_keys: list[str]) -> str:
+        raw = content.encode("utf-8")
+        key = self.storage.generate_knowledge_point_object_key(point_id, hashlib.sha256(raw).hexdigest())
+        object_key = f"users/{self.user_id}/{key}"
+        created_object_keys.append(object_key)
+        self.storage.save_sync(object_key, raw)
+        return object_key
 
     # ---------- 对外接口 ----------
 

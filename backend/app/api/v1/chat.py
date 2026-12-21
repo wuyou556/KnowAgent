@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import datetime, timezone
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile, status
@@ -163,9 +164,19 @@ async def get_import_task(task_id: UUID, service: DocumentImportApplicationServi
     return await service.get(task_id)
 
 
+@router.get("/sessions/{session_id}/import-tasks/{task_id}/source")
+async def get_import_source(task_id: UUID, service: DocumentImportApplicationService = Depends(get_document_import_service)):
+    filename, kind, content = await service.read_source(task_id)
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if kind == ImportSourceType.MARKDOWN:
+        return Response(content, media_type="text/plain", headers=headers)
+    headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
+    return Response(content, media_type="application/octet-stream", headers=headers)
+
+
 @router.patch("/sessions/{session_id}/import-tasks/{task_id}", response_model=DocumentImportTaskResponse)
 async def edit_import_task(task_id: UUID, body: DraftUpdateRequest, service: DocumentImportApplicationService = Depends(get_document_import_service)):
-    return await service.edit(task_id, body.revision, body.markdown)
+    return await service.edit(task_id, body.revision, body.markdown, items=body.items)
 
 
 @router.post("/sessions/{session_id}/import-tasks/{task_id}/confirm", response_model=DocumentImportTaskResponse)

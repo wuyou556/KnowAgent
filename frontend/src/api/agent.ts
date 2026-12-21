@@ -1,5 +1,5 @@
 import { auth, invalidateAuth } from '../features/auth/session'
-import type { AgentEvent, AgentRun, HistoryMessage, AgentSession, AgentSessionListItem, AgentSessionListResponse, HistoryResponse, MessageDraft } from '../features/agent/types'
+import type { AgentEvent, AgentRun, HistoryMessage, AgentSession, AgentSessionListItem, AgentSessionListResponse, HistoryResponse, ImportItemEdit, MessageDraft } from '../features/agent/types'
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 
@@ -111,6 +111,10 @@ export async function generateSummaryDraft(sessionId: string, proposalId: string
   return value.draft
 }
 
+export function agentDraftSourceUrl(sessionId: string, taskId: string): string {
+  return `${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/import-tasks/${encodeURIComponent(taskId)}/source`
+}
+
 export async function getAgentDraft(sessionId: string, taskId: string, signal?: AbortSignal): Promise<MessageDraft> {
   const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/import-tasks/${encodeURIComponent(taskId)}`, { signal })
   await checkResponse(response)
@@ -134,19 +138,18 @@ export async function confirmAgentDraft(sessionId: string, messageId: string, re
   return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status, error: draft.error as string | null, confirmed_revision: draft.confirmed_revision as number | null }
 }
 
-export async function updateAgentDraft(sessionId: string, messageId: string, markdown: string, revision: number, signal?: AbortSignal): Promise<{ markdown: string; revision: number; status: string }> {
+export async function updateAgentDraft(sessionId: string, messageId: string, content: string | ImportItemEdit[], revision: number, signal?: AbortSignal): Promise<MessageDraft> {
   const response = await authenticatedFetch(`${baseUrl}/agent/sessions/${encodeURIComponent(sessionId)}/import-tasks/${encodeURIComponent(messageId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ markdown, revision }),
+    body: JSON.stringify(typeof content === 'string' ? { markdown: content, revision } : { items: content, revision }),
     signal,
   })
   await checkResponse(response)
   const value: unknown = await response.json()
   if (!value || typeof value !== 'object' || !('draft' in value) || !value.draft || typeof value.draft !== 'object') throw new Error('草稿响应格式无效。')
-  const draft = value.draft as Record<string, unknown>
-  if (typeof draft.markdown !== 'string' || !Number.isInteger(draft.revision) || typeof draft.status !== 'string') throw new Error('草稿响应格式无效。')
-  return { markdown: draft.markdown, revision: draft.revision as number, status: draft.status }
+  if (!isMessageDraft(value.draft)) throw new Error('草稿响应格式无效。')
+  return value.draft
 }
 
 export async function getAgentHistory(sessionId: string, signal?: AbortSignal, beforeId?: string): Promise<HistoryResponse> {

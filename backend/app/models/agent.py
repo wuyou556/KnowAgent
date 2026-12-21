@@ -98,6 +98,7 @@ class DocumentImportTask(Base):
     display_message_id = Column(UUID(as_uuid=True), ForeignKey("agent_messages.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(32), nullable=False)
     draft_markdown = Column(Text, nullable=True)
+    review_items = Column(JSON().with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     draft_revision = Column(Integer, nullable=True)
     confirmed_revision = Column(Integer, nullable=True)
     error_code = Column(String(64), nullable=True)

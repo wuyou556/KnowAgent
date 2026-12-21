@@ -54,9 +54,9 @@
                 class="agent-message-image" :src="agentMessageImageUrl(sessionId, message.message_id)"
                 :alt="message.attachment?.filename || '消息图片'" loading="lazy" />
               <span v-else-if="message.attachment" class="agent-message-attachment">📎 {{ message.attachment.filename }}</span>
-              <AgentDraftCard v-if="message.draft" v-model:markdown="message.draft.markdown" :draft="message.draft"
+              <AgentDraftCard v-if="message.draft" :source-url="agentDraftSourceUrl(sessionId, message.draft.task_id)" v-model:markdown="message.draft.markdown" :draft="message.draft"
                 :summary="!!message.summary_proposal" :saving="savingDraftId === message.draft.task_id"
-                @save="saveMessageDraft(message)" @confirm="confirmMessageDraft(message)" />
+                @save="saveMessageDraft(message, $event)" @confirm="confirmMessageDraft(message)" />
             </div>
             <span class="agent-user-avatar" aria-hidden="true">我</span>
           </template>
@@ -72,9 +72,9 @@
                 <button type="button" :disabled="!!savingDraftId || message.status !== 'complete'" @click="generateMessageDraft(message)">{{ savingDraftId === message.message_id ? '正在生成…' : message.summaryError ? '重试生成知识草稿' : '生成知识草稿' }}</button>
                 <p v-if="message.summaryError" role="alert">{{ message.summaryError }}</p>
               </section>
-              <AgentDraftCard v-if="message.draft" v-model:markdown="message.draft.markdown" :draft="message.draft"
+              <AgentDraftCard v-if="message.draft" :source-url="agentDraftSourceUrl(sessionId, message.draft.task_id)" v-model:markdown="message.draft.markdown" :draft="message.draft"
                 :summary="!!message.summary_proposal" :saving="savingDraftId === message.draft.task_id"
-                @save="saveMessageDraft(message)" @confirm="confirmMessageDraft(message)" />
+                @save="saveMessageDraft(message, $event)" @confirm="confirmMessageDraft(message)" />
               <p v-if="message.status === 'running' && !message.content" class="agent-thinking" role="status">正在思考…</p>
               <div v-if="message.status === 'failed'" class="agent-answer__error" role="alert">
                 {{ message.error || '回答未完成，请稍后重试。' }}
@@ -109,10 +109,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AgentDraftCard from '../components/agent/AgentDraftCard.vue'
 import AppIcon from '../components/common/AppIcon.vue'
 import AppNav from '../components/navigation/AppNav.vue'
-import { AgentApiError, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, getAgentMessage, getAgentDraft, getLatestAgentRun, submitAgentChat, subscribeAgentRun, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
+import { AgentApiError, agentDraftSourceUrl, agentMessageImageUrl, createAgentSession, deleteAgentSession, getAgentHistory, getAgentSessions, getAgentMessage, getAgentDraft, getLatestAgentRun, submitAgentChat, subscribeAgentRun, updateAgentDraft, confirmAgentDraft, generateSummaryDraft } from '../api/agent'
 import { applyAgentEvent } from '../features/agent/events'
 import { renderMarkdown } from '../features/agent/markdown'
-import type { AgentRun, AgentSessionListItem, ChatMessage } from '../features/agent/types'
+import type { ImportItemEdit, AgentRun, AgentSessionListItem, ChatMessage } from '../features/agent/types'
 import mascot from '../assets/agent/assistant-mascot.png'
 import grain from '../assets/agent/paper-grain.svg'
 import corners from '../assets/agent/chat-paper-corners.svg'
@@ -451,15 +451,12 @@ async function confirmMessageDraft(message: ChatMessage) {
   } finally { savingDraftId.value = null }
 }
 
-async function saveMessageDraft(message: ChatMessage) {
+async function saveMessageDraft(message: ChatMessage, items?: ImportItemEdit[]) {
   if (!message.draft || savingDraftId.value) return
   savingDraftId.value = message.draft.task_id
   try {
-    const saved = await updateAgentDraft(sessionId.value, message.draft.task_id, message.draft.markdown, message.draft.revision)
-    message.draft.markdown = saved.markdown
-    message.draft.revision = saved.revision
-    message.draft.status = saved.status as NonNullable<ChatMessage['draft']>['status']
-    message.draft.error = null
+    const saved = await updateAgentDraft(sessionId.value, message.draft.task_id, items ?? message.draft.markdown, message.draft.revision)
+    message.draft = saved
   } catch (error) {
     message.draft.error = error instanceof Error ? error.message : '草稿保存失败，请稍后重试。'
   } finally { savingDraftId.value = null }

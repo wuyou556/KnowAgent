@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.import_review import ImportItemEdit
+
 class ImportSourceType(StrEnum):
     MARKDOWN = "markdown"
     IMAGE = "image"
@@ -56,12 +58,14 @@ class ImportFeedback(BaseModel):
     revision: int | None = Field(default=None, ge=1)
     markdown: str | None = Field(default=None, min_length=1, max_length=2_000_000)
 
+    items: list[ImportItemEdit] | None = None
+
     @model_validator(mode="after")
     def validate_payload(self):
         if self.action in {"edit", "confirm"} and self.revision is None:
             raise ValueError("该操作需要提供草稿版本")
-        if self.action == "edit" and not self.markdown:
-            raise ValueError("编辑操作需要提供 Markdown 草稿")
-        if self.action != "edit" and self.markdown is not None:
-            raise ValueError("当前操作不接受 Markdown 草稿")
+        if self.action == "edit" and (self.markdown is None) == (self.items is None):
+            raise ValueError("请提供 Markdown 或逐项审核内容")
+        if self.action != "edit" and (self.markdown is not None or self.items is not None):
+            raise ValueError("当前操作不接受草稿内容")
         return self

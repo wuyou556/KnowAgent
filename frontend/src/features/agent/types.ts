@@ -12,7 +12,11 @@ export interface AgentSession { session_id: string; title: string | null; create
 export interface AgentSessionListItem extends AgentSession { last_message_preview: string | null; last_message_at: string | null }
 export interface AgentSessionListResponse { items: AgentSessionListItem[]; total: number; page: number; page_size: number }
 export interface MessageAttachment { filename: string; size: number }
-export interface MessageDraft { task_id: string; markdown: string; revision: number; status: 'awaiting_review' | 'importing' | 'completed' | 'failed' | 'cancelled'; error: string | null; confirmed_revision: number | null }
+export type ImportReviewAction = 'add' | 'merge' | 'skip' | 'review'
+export interface ImportCandidate { id: string; title: string; content: string; version: string | null }
+export interface ImportItemEdit { id: number; action: ImportReviewAction; target_id: string | null; category: string; title: string; content: string }
+export interface ImportReviewItem extends ImportItemEdit { source_category: string; source_title: string; source_content: string; candidates: ImportCandidate[]; reason: string | null }
+export interface MessageDraft { review_items?: ImportReviewItem[] | null; task_id: string; markdown: string; revision: number; status: 'awaiting_review' | 'importing' | 'completed' | 'failed' | 'cancelled'; error: string | null; confirmed_revision: number | null }
 export type MessageContentPart = { type: 'text'; text: string } | { type: 'image'; attachment_id: string }
 export interface SummaryProposal { proposal_id: string }
 export interface HistoryMessage { message_id: string; turn_id: string; role: 'user' | 'assistant'; content: string; content_parts?: MessageContentPart[] | null; created_at: string; attachment: MessageAttachment | null; draft: MessageDraft | null; summary_proposal?: SummaryProposal | null }

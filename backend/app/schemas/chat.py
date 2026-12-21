@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.schemas.import_review import ImportItemEdit, ImportReviewItem
 
 
 class SessionCreateRequest(BaseModel):
@@ -58,6 +60,7 @@ class MessageDraft(BaseModel):
     status: Literal["awaiting_review", "importing", "completed", "failed", "cancelled"]
     error: str | None
     confirmed_revision: int | None = Field(default=None, ge=1)
+    review_items: list[ImportReviewItem] | None = None
 
 
 class MessageTextPart(BaseModel):
@@ -99,15 +102,22 @@ class HistoryResponse(BaseModel):
 class DraftUpdateRequest(BaseModel):
     """保存用户编辑后的草稿内容。revision 必须是当前版本。"""
 
-    markdown: str = Field(min_length=1, max_length=2_000_000)
+    markdown: str | None = Field(default=None, min_length=1, max_length=2_000_000)
+    items: list[ImportItemEdit] | None = None
     revision: int = Field(ge=1)
 
     @field_validator("markdown")
     @classmethod
-    def reject_blank_markdown(cls, value: str) -> str:
-        if not value.strip():
+    def reject_blank_markdown(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("草稿内容不能为空")
         return value
+
+    @model_validator(mode="after")
+    def validate_edit(self):
+        if (self.markdown is None) == (self.items is None):
+            raise ValueError("请提供 Markdown 或逐项审核内容")
+        return self
 
 
 class DocumentImportTaskResponse(BaseModel):

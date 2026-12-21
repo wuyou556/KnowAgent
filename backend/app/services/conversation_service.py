@@ -600,6 +600,7 @@ class ConversationService:
                 status=task.status,
                 error=task.error_message,
                 confirmed_revision=task.confirmed_revision,
+                review_items=task.review_items,
             )
         return HistoryMessage(
             message_id=message.id,
