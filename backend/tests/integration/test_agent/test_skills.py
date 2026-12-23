@@ -90,3 +90,15 @@ def test_invalid_encoding_and_oversized_file_are_rejected(tmp_path):
     with pytest.raises(ValueError, match="Skill 文件过大"):
         manager.load("learn")
 
+
+
+def test_project_skills_are_discovered_and_loaded():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "skills"
+    registry = SkillsRegistry.discover(root)
+    assert registry.names() == ["active-recall", "layered-tutoring"]
+    manager = SkillManager(root, registry)
+    assert "create_practice_questions" in manager.load("active-recall")
+    assert "不得声称已保存" in manager.load("active-recall")
+    assert "retrieve_knowledge" in manager.load("layered-tutoring")
