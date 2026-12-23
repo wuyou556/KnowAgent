@@ -3,6 +3,11 @@ import logging
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 
+from app.config.langsmith import load_langsmith_environment
+from app.config.logging import RequestLoggingMiddleware, application_logging
+
+load_langsmith_environment()
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -31,6 +36,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with AsyncExitStack() as stack:
+        stack.enter_context(application_logging())
         stack.enter_context(agent_process_guard())
         checkpointer = await stack.enter_async_context(open_checkpointer(get_checkpoint_settings()))
         graph = build_agent_runtime(checkpointer)
@@ -94,6 +100,8 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     from fastapi.exception_handlers import request_validation_exception_handler
     return await request_validation_exception_handler(request, exc)
 
+app.add_middleware(RequestLoggingMiddleware)
+
 # 注册 API 路由
 app.include_router(api_router, prefix="/api/v1")
 
@@ -126,7 +134,9 @@ def _resolve_status(exc: KnowAgentError) -> int:
 @app.exception_handler(KnowAgentError)
 async def knowagent_error_handler(request: Request, exc: KnowAgentError):
     status = _resolve_status(exc)
-    logger.info("业务异常 code=%s path=%s %s", exc.code, request.url.path, exc.message)
+    logger.info("请求触发业务规则：%s", exc.code, extra={
+        "event": "business.error", "error_code": exc.code, "status_code": status,
+    })
     body = {
         "success": False,
         "error_code": exc.code,
@@ -140,11 +150,13 @@ async def knowagent_error_handler(request: Request, exc: KnowAgentError):
 # 兜底handler
 @app.exception_handler(Exception)
 async def unhandled_error_handler(request: Request, exc: Exception):
-    logger.exception(
-        "unhandled_error method=%s path=%s",
-        request.method,
-        request.url.path,
-    )
+    logger.error("请求处理失败", exc_info=exc, extra={
+        "event": "http.error", "method": request.method,
+        "path": getattr(request.scope.get("route"), "path", "未匹配路由"), "status_code": 500,
+        "request_id": getattr(request.state, "request_log_id", None),
+    })
+    # Starlette 返回错误响应后仍会抛出同一异常，避免 Uvicorn 重复写入。
+    exc.knowagent_logged = True
     return JSONResponse(
         status_code=500,
         content={

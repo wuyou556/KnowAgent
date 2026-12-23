@@ -26,6 +26,7 @@ build/
 
 # 日志
 *.log
+backend/logs/
 
 # 操作系统
 .DS_Store
@@ -47,3 +48,4 @@ backend/uploads_multi/
 
 # doc
 /docs/
+LANGSMITH_测试与评测记录.md

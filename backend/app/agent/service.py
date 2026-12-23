@@ -210,10 +210,10 @@ async def stream_agent(
 
     except (ImageAttachmentError, PdfAttachmentError) as exc:
         yield {"type": "agent_error", "code": exc.code, "message": exc.message}
-    except Exception as exc:
-        # 图文请求的第三方异常可能含原件或远端标识，仅记录异常类型。
+    except Exception:
+        # 图文请求的第三方异常可能含原件或远端标识，日志只保留栈帧与类型。
         if context.attachment_image_url or context.history_image_urls or pdf_id or context.history_pdf_files:
-            logger.error("Agent 图文请求失败：会话=%s，异常类型=%s", session_id, type(exc).__name__)
+            logger.exception("Agent 图文请求失败：会话=%s", session_id, extra={"hide_exception_message": True})
         else:
             logger.exception("Agent 执行失败：session_id=%s", session_id)
         yield {"type": "agent_error", "message": "智能体执行失败，请稍后重试"}

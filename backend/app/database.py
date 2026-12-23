@@ -1,7 +1,7 @@
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-from app.config.base import get_app_settings, get_database_settings
+from app.config.base import get_database_settings
 
 settings = get_database_settings()
 
@@ -9,7 +9,7 @@ settings = get_database_settings()
 engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,  # 连接池预检查
-    echo=get_app_settings().DEBUG,  # 开发环境打印 SQL
+    echo=settings.SQL_ECHO,  # 仅按独立开关输出 SQL
     hide_parameters=True,  # 避免日志泄露认证信息和个人笔记
 )
 

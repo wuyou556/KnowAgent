@@ -130,6 +130,15 @@ AGENT_CHECKPOINT_CONNECT_TIMEOUT=5
 `test_checkpointer.py` 不连接外部服务；`test_checkpoint_postgres.py` 连接配置的 PostgreSQL，每条需要建表的用例创建随机临时 schema，并在结束时仅删除该 schema。测试使用假模型，不发送真实 LLM 请求。可用 `-m "not postgres"` 排除此标记的 Checkpointer 集成测试；其他原有数据库测试未使用该标记，仍需要数据库。
 
 
+## 后端日志
+
+启动后端后，终端会显示 HTTP 请求摘要、Agent 开始与结束、工具执行进度及告警。成功的 `/health` 请求不输出。Agent 状态以任务终态为准，不能仅凭流式接口的 HTTP 状态码判断。SQLAlchemy SQL 明细独立由 `SQL_ECHO` 控制，默认 `false`；排查数据库时可在 `backend/.env` 临时设为 `true` 并重启服务。
+
+- `backend/logs/app.log`：普通记录和告警，每行一个 UTF-8 JSON 对象。
+- `backend/logs/error.log`：错误记录，每行一个 UTF-8 JSON 对象，有异常时包含 `exception_type` 和 `traceback`。图文模型异常只保留栈帧和类型，避免记录附件内容。
+
+两份文件各在约 5 MiB 时滚动，默认保留 3 份备份。用 `request_id` 串联同一请求的日志，用 `run_id` 查询某轮 Agent 的所有阶段；可以按 `event`、`state` 和 `duration_ms` 做统计。模型调用链和 token 用量继续在 LangSmith 查看。
+
 ## Agent Chat API
 
 `POST /api/v1/agent/chat` 接收：

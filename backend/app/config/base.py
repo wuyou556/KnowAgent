@@ -23,6 +23,7 @@ class AuthSettings(ConfigBase):
 
 class DatabaseSettings(ConfigBase):
     DATABASE_URL: str = "postgresql+psycopg://knowagent:knowagent123@localhost:5432/knowagent"
+    SQL_ECHO: bool = False
 
 
 class StorageSettings(ConfigBase):

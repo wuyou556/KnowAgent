@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import select
 
 from app.agent.service import repair_tool_history
+from app.config.logging import application_logging
 from app.api.v1.auth import get_current_user
 from app.api.v1.chat import get_conversation_service
 from app.exceptions import NotFoundError
@@ -27,7 +28,7 @@ def decode_event(frame):
 
 
 @pytest.mark.asyncio
-async def test_disconnect_during_import_replays_only_missing_events(chat_data, monkeypatch):
+async def test_disconnect_during_import_replays_only_missing_events(chat_data, monkeypatch, tmp_path):
     data = chat_data
     disconnected = asyncio.Event()
     parsing = asyncio.Event()
@@ -65,49 +66,60 @@ async def test_disconnect_during_import_replays_only_missing_events(chat_data, m
             if item[1] == "tool_started":
                 disconnected.set()
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=data.api), base_url="http://test") as client:
-        started = await client.post("/agent/chat", json=payload)
-        assert started.status_code == 202, started.text
-        run_id = UUID(started.json()["run_id"])
-        path = f"/agent/runs/{run_id}/events"
-        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "method": "GET",
-                 "path": path, "headers": [], "query_string": b"", "scheme": "http", "root_path": ""}
-        try:
-            await asyncio.wait_for(data.api(scope, receive, send), 5)
-            await asyncio.wait_for(parsing.wait(), 5)
-            assert not manager.subscribers.get(run_id)
-            assert [event[1] for event in live] == ["agent_started", "tool_started"]
-            active = await client.get(f"/agent/sessions/{data.session_id}/run")
-            assert active.json()["status"] == "running"
-            repeated = await client.post("/agent/chat", json=payload)
-            assert repeated.json()["run_id"] == str(run_id)
-            blocked_turn = uuid4()
-            blocked = await client.post("/agent/chat", json=payload | {"turn_id": str(blocked_turn)})
-            assert blocked.status_code == 409
-            assert data.db.scalar(select(AgentMessage).where(AgentMessage.turn_id == blocked_turn)) is None
+    async def exercise_run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=data.api), base_url="http://test") as client:
+            started = await client.post("/agent/chat", json=payload)
+            assert started.status_code == 202, started.text
+            run_id = UUID(started.json()["run_id"])
+            path = f"/agent/runs/{run_id}/events"
+            scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "method": "GET",
+                     "path": path, "headers": [], "query_string": b"", "scheme": "http", "root_path": ""}
+            try:
+                await asyncio.wait_for(data.api(scope, receive, send), 5)
+                await asyncio.wait_for(parsing.wait(), 5)
+                assert not manager.subscribers.get(run_id)
+                assert [event[1] for event in live] == ["agent_started", "tool_started"]
+                active = await client.get(f"/agent/sessions/{data.session_id}/run")
+                assert active.json()["status"] == "running"
+                repeated = await client.post("/agent/chat", json=payload)
+                assert repeated.json()["run_id"] == str(run_id)
+                blocked_turn = uuid4()
+                blocked = await client.post("/agent/chat", json=payload | {"turn_id": str(blocked_turn)})
+                assert blocked.status_code == 409
+                assert data.db.scalar(select(AgentMessage).where(AgentMessage.turn_id == blocked_turn)) is None
+                data.db.rollback()
+                data.api.dependency_overrides[get_conversation_service] = lambda: ConversationService(data.db, data.other_user)
+                assert (await client.get(path)).status_code == 404
+            finally:
+                data.api.dependency_overrides[get_conversation_service] = lambda: data.conversation
+                complete.set()
+                if manager.tasks:
+                    await asyncio.wait_for(asyncio.gather(*manager.tasks), 5)
+            replay = await client.get(path, params={"after_seq": live[-1][0]})
+            tail = [decode_event(frame) for frame in replay.text.strip().split("\n\n")]
+            assert [event[0] for event in live + tail] == list(range(1, len(live + tail) + 1))
+            assert [event[1] for event in tail] == ["tool_completed", "message_delta", "agent_completed"]
+            assert "Content" not in replay.text
+            final_id = tail[-1][2]["message_id"]
+            reply = await client.get(f"/agent/sessions/{data.session_id}/messages/{final_id}")
+            assert reply.json()["content"] == "草稿已就绪"
+            assert "Content" in reply.json()["draft"]["markdown"]
+            assert (await client.get(path, params={"after_seq": tail[-1][0]})).text == ""
+            assert [row.role for row in data.db.scalars(select(AgentMessage).where(AgentMessage.turn_id == turn_id))] == ["user", "assistant"]
+            assert len(data.db.scalars(select(DocumentImportTask).where(DocumentImportTask.origin_run_id == run_id)).all()) == 1
             data.db.rollback()
-            data.api.dependency_overrides[get_conversation_service] = lambda: ConversationService(data.db, data.other_user)
-            assert (await client.get(path)).status_code == 404
-        finally:
-            data.api.dependency_overrides[get_conversation_service] = lambda: data.conversation
-            complete.set()
-            if manager.tasks:
-                await asyncio.wait_for(asyncio.gather(*manager.tasks), 5)
-        replay = await client.get(path, params={"after_seq": live[-1][0]})
-        tail = [decode_event(frame) for frame in replay.text.strip().split("\n\n")]
-        assert [event[0] for event in live + tail] == list(range(1, len(live + tail) + 1))
-        assert [event[1] for event in tail] == ["tool_completed", "message_delta", "agent_completed"]
-        assert "Content" not in replay.text
-        final_id = tail[-1][2]["message_id"]
-        reply = await client.get(f"/agent/sessions/{data.session_id}/messages/{final_id}")
-        assert reply.json()["content"] == "草稿已就绪"
-        assert "Content" in reply.json()["draft"]["markdown"]
-        assert (await client.get(path, params={"after_seq": tail[-1][0]})).text == ""
-        assert [row.role for row in data.db.scalars(select(AgentMessage).where(AgentMessage.turn_id == turn_id))] == ["user", "assistant"]
-        assert len(data.db.scalars(select(DocumentImportTask).where(DocumentImportTask.origin_run_id == run_id)).all()) == 1
-        data.db.rollback()
-        followup = await client.post("/agent/chat", json=payload | {"turn_id": str(uuid4()), "message": "继续"})
-        assert "下一轮正常完成" in (await client.get(f"/agent/runs/{followup.json()['run_id']}/events")).text
+            followup = await client.post("/agent/chat", json=payload | {"turn_id": str(uuid4()), "message": "继续"})
+            assert "下一轮正常完成" in (await client.get(f"/agent/runs/{followup.json()['run_id']}/events")).text
+        return run_id
+
+    with application_logging(tmp_path):
+        run_id = await exercise_run()
+    logs = [json.loads(line) for line in (tmp_path / "app.log").read_text(encoding="utf-8").splitlines()]
+    steps = [item for item in logs if item.get("run_id") == str(run_id) and item.get("event", "").startswith("agent.")]
+    assert [item["event"] for item in steps] == ["agent.started", "agent.tool_started", "agent.tool_completed", "agent.finished"]
+    assert steps[2]["ok"] is True
+    assert steps[-1]["state"] == "succeeded"
+    assert steps[-1]["duration_ms"] >= 0
     assert len(model.calls) == 3
 
 

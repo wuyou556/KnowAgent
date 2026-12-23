@@ -35,6 +35,7 @@ def create_chat_model() -> ChatOpenAI:
         api_key=model_settings.DEEPSEEK_API_KEY,
         temperature=agent_settings.AGENT_TEMPERATURE,
         streaming=True,
+        stream_usage=True,
     )
 
 def create_knowledge_organizer_model() -> ChatOpenAI:

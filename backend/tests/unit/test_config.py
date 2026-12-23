@@ -6,9 +6,28 @@ import pytest
 from pydantic import ValidationError
 
 from app.config.agent import AgentSettings, CheckpointSettings
-from app.config.base import AppSettings, StorageSettings, get_app_settings, get_auth_settings
+from app.config.base import AppSettings, DatabaseSettings, StorageSettings, get_app_settings, get_auth_settings
 from app.config.document_import import DocumentImportSettings, MinerUSettings
 from app.config.models import ChatModelSettings, VLMSettings
+from app.config.langsmith import load_langsmith_environment
+
+
+def test_langsmith_environment_loads_only_tracing_settings(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "LANGSMITH_TRACING=true\nLANGSMITH_PROJECT=文件项目\nAPP_NAME=不应加载\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    monkeypatch.setenv("LANGSMITH_PROJECT", "进程项目")
+    monkeypatch.delenv("APP_NAME", raising=False)
+
+    load_langsmith_environment(env_file)
+
+    import os
+    assert os.environ["LANGSMITH_TRACING"] == "true"
+    assert os.environ["LANGSMITH_PROJECT"] == "进程项目"
+    assert "APP_NAME" not in os.environ
 
 
 def test_business_settings_read_the_same_env_file(tmp_path, monkeypatch):
@@ -34,6 +53,12 @@ def test_business_settings_read_the_same_env_file(tmp_path, monkeypatch):
     agent = AgentSettings(_env_file=env_file)
     assert agent.AGENT_CONTEXT_KEEP_RECENT_TURNS == 5
     assert agent.AGENT_CONTEXT_OFFLOAD_THRESHOLD_CHARS == 9600
+
+
+def test_sql_logging_is_independent_and_disabled_by_default():
+    assert AppSettings(_env_file=None).DEBUG is True
+    assert DatabaseSettings(_env_file=None).SQL_ECHO is False
+    assert DatabaseSettings(_env_file=None, SQL_ECHO=True).SQL_ECHO is True
 
 
 def test_compaction_target_must_be_below_trigger():

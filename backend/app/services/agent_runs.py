@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections import defaultdict
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, replace
@@ -12,6 +13,7 @@ from sqlalchemy import delete, select, text
 
 from app.agent.context import ATTACHMENT_INLINE_LIMIT
 from app.agent.service import compact_agent_context
+from app.config.logging import agent_run_log
 from app.crud.agent import acquire_agent_session_lock, acquire_agent_stream_lock, get_agent_message, get_agent_session, get_turn_messages
 from app.database import SessionLocal, engine
 from app.exceptions import ConflictError, ImageAttachmentError, NotFoundError, PdfAttachmentError
@@ -289,6 +291,8 @@ class AgentRunManager:
             event = finish(db, run, state, payload) if state else append_event(db, run, event_type, payload)
             db.commit()
         self.publish(run_id, event)
+        if state is not None:
+            self._log_terminal(state, payload.get("code"))
         return True
 
     @staticmethod
@@ -305,6 +309,7 @@ class AgentRunManager:
         return {"draft_task_id": str(task.id)}
 
     async def execute(self, run_id: UUID, user_id: UUID) -> None:
+        log_token = agent_run_log.set((str(run_id), time.perf_counter()))
         try:
             with self.session_factory() as db:
                 run = db.get(AgentRun, run_id, with_for_update=True)
@@ -312,6 +317,7 @@ class AgentRunManager:
                     return
                 run.status = "running"
                 db.commit()
+                logger.info("Agent 开始执行", extra={"event": "agent.started", "state": "running"})
                 service = ConversationService(db, user_id)
                 if run.is_compaction:
                     session_id = run.session_id
@@ -328,6 +334,7 @@ class AgentRunManager:
         except (ImageAttachmentError, PdfAttachmentError) as exc:
             await self._fail(run_id, "failed", exc.code, exc.message)
         except PdfProviderError:
+            logger.exception("Agent PDF 请求失败", extra={"hide_exception_message": True})
             await self._fail(run_id, "failed", "AGENT_PDF_UNAVAILABLE", "PDF 暂时无法处理，请稍后重试")
         except Exception:
             logger.exception("Agent 后台任务执行失败：任务=%s", run_id)
@@ -337,6 +344,21 @@ class AgentRunManager:
                 self.prune()
             except Exception:
                 logger.exception("清理 Agent 事件历史失败")
+            finally:
+                agent_run_log.reset(log_token)
+
+    @staticmethod
+    def _log_terminal(state: str, code: str | None = None) -> None:
+        run = agent_run_log.get()
+        if run is None:
+            return
+        duration = int((time.perf_counter() - run[1]) * 1000)
+        label = {"succeeded": "完成", "failed": "失败", "interrupted": "中断"}[state]
+        extra = {"event": "agent.finished", "state": state, "duration_ms": duration}
+        if code is not None:
+            extra["error_code"] = code
+        logger.log(logging.INFO if state == "succeeded" else logging.WARNING,
+                   "Agent 执行%s %dms%s", label, duration, f" 代码={code}" if code else "", extra=extra)
 
     async def _fail(self, run_id: UUID, state: str, code: str, message: str) -> None:
         # 仅重试终态持久化，不重新执行图或工具。
@@ -416,6 +438,7 @@ class AgentRunManager:
                     if kind == "agent_completed" and committed:
                         for saved in committed:
                             self.publish(run_id, saved)
+                        self._log_terminal("succeeded")
                         return
                     if kind == "agent_error":
                         await self._terminal(run_id, event)
@@ -423,7 +446,12 @@ class AgentRunManager:
                     if flush_error is not None:
                         raise flush_error
                     if kind in PUBLIC_FIELDS:
-                        self._event(run_id, kind, {key: event[key] for key in PUBLIC_FIELDS[kind] if event.get(key) is not None})
+                        payload = {key: event[key] for key in PUBLIC_FIELDS[kind] if event.get(key) is not None}
+                        if self._event(run_id, kind, payload) and kind in {"tool_started", "tool_completed"}:
+                            label = "开始" if kind == "tool_started" else ("完成" if payload.get("ok") else "失败")
+                            logger.info("工具%s：%s", label, payload.get("tool", "未知工具"), extra={
+                                "event": f"agent.{kind}", **payload,
+                            })
             raise RuntimeError("Agent 事件流未生成终态")
         finally:
             if timer:
